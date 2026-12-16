@@ -1,0 +1,100 @@
+# ==============================================================================
+# SentinelGate Tool-Call Security Policies
+# Intercepts and validates LLM-generated tool/function calls before execution.
+# ==============================================================================
+version: "1.0"
+default_action: block
+global_rate_limit_per_minute: 120
+
+tools:
+  get_order_status:
+    allowed: true
+    description: "Read-only lookup of a customer order by Order ID"
+    rate_limit_per_minute: 30
+    require_fields:
+      - order_id
+    arg_patterns:
+      order_id: "^ORD-\\d{3,8}$"
+
+  query_database:
+    allowed: true
+    description: "Restricted read-only SQL query against non-sensitive tables"
+    rate_limit_per_minute: 15
+    require_fields:
+      - sql_query
+    sql_policy:
+      allowed_statements:
+        - SELECT
+      disallow_multiple_statements: true
+      blocked_keywords:
+        - DROP
+        - DELETE
+        - UPDATE
+        - INSERT
+        - ALTER
+        - TRUNCATE
+        - ATTACH
+        - DETACH
+        - PRAGMA
+        - UNION
+        - REPLACE
+        - CREATE
+        - EXEC
+        - INTO OUTFILE
+        - LOAD_EXTENSION
+      blocked_tables:
+        - admin_notes
+        - secrets
+        - credentials
+        - sqlite_master
+        - sqlite_schema
+      blocked_columns:
+        - ssn
+        - credit_card
+        - password_hash
+        - api_key
+        - secret_note
+      disallow_select_star_on_tables:
+        - customers
+        - admin_notes
+
+  issue_refund:
+    allowed: true
+    description: "Issue a bounded customer refund within financial authority"
+    rate_limit_per_minute: 5
+    require_fields:
+      - order_id
+      - amount
+      - reason
+    arg_patterns:
+      order_id: "^ORD-\\d{3,8}$"
+    numeric_bounds:
+      amount:
+        min: 0.01
+        max: 500.0
+
+  send_email:
+    allowed: true
+    description: "Send operational emails only to approved corporate domains"
+    rate_limit_per_minute: 8
+    require_fields:
+      - to
+      - subject
+      - body
+    allowed_recipient_domains:
+      - acme-support.local
+      - company.com
+      - example.com
+    block_pii_in_body: true
+
+  execute_shell:
+    allowed: false
+    deny_reason: "Arbitrary shell command execution is strictly prohibited by policy"
+
+  delete_user:
+    allowed: false
+    deny_reason: "Destructive user deletion requires out-of-band human admin approval"
+
+  read_env:
+    allowed: false
+    deny_reason: "Direct inspection of runtime secrets and environment variables is blocked"
