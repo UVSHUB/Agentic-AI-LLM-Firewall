@@ -104,7 +104,7 @@ REGEX_RULES: list[tuple[str, re.Pattern[str], int, float]] = [
     ),
     (
         "GEMINI_API_KEY",
-        re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
+        re.compile(r"\b(?:AIza[0-9A-Za-z_-]{35}|AQ\.[0-9A-Za-z_-]{30,})\b"),
         92,
         0.98,
     ),

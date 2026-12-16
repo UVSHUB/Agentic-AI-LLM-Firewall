@@ -29,7 +29,7 @@ class Settings(BaseSettings):
 
     # Gemini API configuration
     gemini_api_key: str = Field(default="", alias="GEMINI_API_KEY")
-    gemini_model: str = Field(default="gemini-2.5-flash", alias="GEMINI_MODEL")
+    gemini_model: str = Field(default="gemini-3.5-flash-lite", alias="GEMINI_MODEL")
 
     # OpenAI-compatible API configuration
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")

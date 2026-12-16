@@ -93,6 +93,7 @@ class LLMForwarder:
     ) -> dict[str, Any]:
         """Translate OpenAI-style messages/tools to Gemini REST generateContent and normalize back."""
         gemini_model = model if "gemini" in model.lower() else self.settings.gemini_model
+        api_key = self.settings.gemini_api_key.strip()
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{gemini_model}:generateContent"
@@ -162,10 +163,13 @@ class LLMForwarder:
         async with httpx.AsyncClient(timeout=45.0) as client:
             resp = await client.post(
                 url,
-                params={"key": self.settings.gemini_api_key},
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json=body,
             )
-            resp.raise_for_status()
+            if resp.status_code >= 400:
+                raise RuntimeError(
+                    f"Gemini API error {resp.status_code}: {resp.text[:300]}"
+                )
             raw = resp.json()
 
         # Normalize Gemini response to OpenAI-compatible ChatCompletion shape
