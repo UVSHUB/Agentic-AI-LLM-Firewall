@@ -432,6 +432,42 @@ class RateLimiterAutoBanEngine:
         self._active_bans.clear()
         self._identifier_types.clear()
 
+    def get_config(self) -> dict[str, Any]:
+        """Return active runtime rate-limit and auto-ban settings."""
+        return {
+            "max_requests_per_window": self.max_requests_per_window,
+            "rate_window_seconds": self.rate_window_seconds,
+            "risk_window_seconds": self.risk_window_seconds,
+            "auto_ban_cumulative_risk": round(float(self.auto_ban_cumulative_risk), 2),
+            "auto_ban_max_violations": self.auto_ban_max_violations,
+            "auto_ban_duration_seconds": self.auto_ban_duration_seconds,
+        }
+
+    def update_config(
+        self,
+        *,
+        max_requests_per_window: int | None = None,
+        rate_window_seconds: int | None = None,
+        risk_window_seconds: int | None = None,
+        auto_ban_cumulative_risk: float | None = None,
+        auto_ban_max_violations: int | None = None,
+        auto_ban_duration_seconds: int | None = None,
+    ) -> dict[str, Any]:
+        """Hot-update rate-limiting and auto-ban thresholds with zero restart."""
+        if max_requests_per_window is not None:
+            self.max_requests_per_window = max(1, int(max_requests_per_window))
+        if rate_window_seconds is not None:
+            self.rate_window_seconds = max(5, int(rate_window_seconds))
+        if risk_window_seconds is not None:
+            self.risk_window_seconds = max(30, int(risk_window_seconds))
+        if auto_ban_cumulative_risk is not None:
+            self.auto_ban_cumulative_risk = max(0.5, float(auto_ban_cumulative_risk))
+        if auto_ban_max_violations is not None:
+            self.auto_ban_max_violations = max(1, int(auto_ban_max_violations))
+        if auto_ban_duration_seconds is not None:
+            self.auto_ban_duration_seconds = max(0, int(auto_ban_duration_seconds))
+        return self.get_config()
+
     def get_live_session_risks(self) -> list[dict[str, Any]]:
         """Return live telemetry for all recently active or banned sessions/IPs."""
         now_mono = time.monotonic()

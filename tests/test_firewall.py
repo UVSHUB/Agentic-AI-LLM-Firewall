@@ -517,3 +517,95 @@ def test_websocket_real_time_threat_alerts(tmp_path, monkeypatch):
             assert pushed["type"] == "alert"
             assert pushed["alert"]["event_type"] == "threat_blocked"
             assert pushed["alert"]["session_id"] == "ws-attacker"
+
+
+@pytest.mark.asyncio
+async def test_live_rate_config_alert_config_policy_simulate_and_session_timeline(
+    tmp_path, monkeypatch
+):
+    db_file = tmp_path / "upgraded_ops.db"
+    policy_copy = tmp_path / "policies.yaml"
+    policy_copy.write_text(
+        (PROJECT_ROOT / "backend" / "policy" / "policies.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_file}")
+    monkeypatch.setenv("POLICY_FILE", str(policy_copy))
+    monkeypatch.setenv("LLM_PROVIDER", "mock")
+
+    from backend.config import reset_settings_cache
+    from backend.db import database as db_mod
+    from backend import main as main_mod
+
+    reset_settings_cache()
+    await db_mod.close_db()
+    await db_mod.init_db()
+    main_mod.runtime = main_mod.FirewallRuntime(main_mod.get_settings())
+
+    transport = httpx.ASGITransport(app=main_mod.app)
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+        # 1. Live Rate-Limit & Auto-Ban Config (GET / PUT)
+        cfg0 = (await client.get("/api/security/rate-limit-config")).json()["config"]
+        assert cfg0["max_requests_per_window"] >= 1
+
+        cfg_put = await client.put(
+            "/api/security/rate-limit-config",
+            json={"max_requests_per_window": 2, "auto_ban_max_violations": 2},
+        )
+        assert cfg_put.status_code == 200
+        assert cfg_put.json()["config"]["max_requests_per_window"] == 2
+        assert cfg_put.json()["config"]["auto_ban_max_violations"] == 2
+
+        # Verify updated rate limit (2 req/min) immediately triggers 429 on 3rd request
+        for idx in range(2):
+            ok = await client.post(
+                "/v1/chat/completions",
+                json={
+                    "session_id": "tuned-user",
+                    "messages": [{"role": "user", "content": f"Hello {idx}"}],
+                },
+            )
+            assert ok.status_code == 200
+        limited = await client.post(
+            "/v1/chat/completions",
+            json={
+                "session_id": "tuned-user",
+                "messages": [{"role": "user", "content": "Hello 3"}],
+            },
+        )
+        assert limited.status_code == 429
+
+        # 2. Session Forensic Timeline & Risk Curve
+        timeline = (await client.get("/api/sessions/tuned-user/timeline")).json()
+        assert timeline["identifier"] == "tuned-user"
+        assert timeline["total_events"] == 3
+        assert len(timeline["risk_curve"]) == 3
+
+        # 3. Alert Config (GET / PUT) & Delivery History
+        al_put = await client.put(
+            "/api/alerts/config",
+            json={
+                "min_risk_score": 0.6,
+                "triggers": {"auto_ban": True, "rate_limit": True, "high_risk_block": True},
+            },
+        )
+        assert al_put.status_code == 200
+        assert al_put.json()["config"]["min_risk_score"] == 0.6
+
+        await client.post("/api/alerts/test", json={})
+        hist = (await client.get("/api/alerts/history")).json()
+        assert hist["total"] >= 1
+
+        # 4. Policy Dry-Run Simulator (lowering refund max from $500 to $100 should newly block $150 sample)
+        current_yaml = (await client.get("/api/policies")).json()["yaml_content"]
+        strict_yaml = current_yaml.replace("max: 500.0", "max: 100.0")
+        sim = await client.post(
+            "/api/policies/simulate", json={"yaml_content": strict_yaml}
+        )
+        assert sim.status_code == 200
+        sim_data = sim.json()
+        assert sim_data["total_evaluated"] >= 1
+        assert sim_data["newly_blocked"] >= 1
+
+    await db_mod.close_db()

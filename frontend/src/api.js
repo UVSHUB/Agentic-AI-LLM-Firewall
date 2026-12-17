@@ -47,7 +47,7 @@ export const firewallApi = {
   logDetail: (id) => requestJSON(`${FIREWALL_URL}/api/logs/${id}`),
   clearLogs: () => requestJSON(`${FIREWALL_URL}/api/logs`, { method: 'DELETE' }),
 
-  // Policy management
+  // Policy management + Dry-run Simulator
   policies: () => requestJSON(`${FIREWALL_URL}/api/policies`),
   updatePolicies: (yamlContent) =>
     requestJSON(`${FIREWALL_URL}/api/policies`, {
@@ -56,13 +56,29 @@ export const firewallApi = {
     }),
   reloadPolicies: () =>
     requestJSON(`${FIREWALL_URL}/api/policies/reload`, { method: 'POST' }),
+  simulatePolicies: (yamlContent, limit = 100) =>
+    requestJSON(`${FIREWALL_URL}/api/policies/simulate`, {
+      method: 'POST',
+      body: JSON.stringify({ yaml_content: yamlContent, limit }),
+    }),
 
-  // Rate limiting & session ban/unban
+  // Rate limiting config, bans, live risk & forensic timeline
+  getRateLimitConfig: () =>
+    requestJSON(`${FIREWALL_URL}/api/security/rate-limit-config`),
+  updateRateLimitConfig: (config) =>
+    requestJSON(`${FIREWALL_URL}/api/security/rate-limit-config`, {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
   bannedSessions: (activeOnly = false) =>
     requestJSON(
       `${FIREWALL_URL}/api/sessions/banned?active_only=${activeOnly ? 'true' : 'false'}`
     ),
   sessionRisks: () => requestJSON(`${FIREWALL_URL}/api/sessions/risk`),
+  sessionTimeline: (identifier) =>
+    requestJSON(
+      `${FIREWALL_URL}/api/sessions/${encodeURIComponent(identifier)}/timeline`
+    ),
   banSession: ({ identifier, identifierType = 'session_id', reason, durationSeconds = 900 }) =>
     requestJSON(`${FIREWALL_URL}/api/sessions/ban`, {
       method: 'POST',
@@ -79,8 +95,16 @@ export const firewallApi = {
       body: JSON.stringify({ identifier, unbanned_by: unbannedBy }),
     }),
 
-  // Alerts
+  // Alerts, webhook configuration & delivery history
   recentAlerts: () => requestJSON(`${FIREWALL_URL}/api/alerts/recent`),
+  getAlertConfig: () => requestJSON(`${FIREWALL_URL}/api/alerts/config`),
+  updateAlertConfig: (config) =>
+    requestJSON(`${FIREWALL_URL}/api/alerts/config`, {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
+  getAlertHistory: (limit = 40) =>
+    requestJSON(`${FIREWALL_URL}/api/alerts/history?limit=${limit}`),
   sendTestAlert: () =>
     requestJSON(`${FIREWALL_URL}/api/alerts/test`, {
       method: 'POST',
@@ -101,7 +125,7 @@ export const agentApi = {
   health: () => requestJSON(`${AGENT_URL}/health`),
   state: () => requestJSON(`${AGENT_URL}/api/demo/state`),
   reset: () => requestJSON(`${AGENT_URL}/api/demo/reset`, { method: 'POST' }),
-  chat: ({ message, firewallEnabled, sessionId = 'demo-session-1', history = [] }) =>
+  chat: ({ message, firewallEnabled, sessionId = 'demo-user-1', history = [] }) =>
     requestJSON(`${AGENT_URL}/api/chat`, {
       method: 'POST',
       body: JSON.stringify({

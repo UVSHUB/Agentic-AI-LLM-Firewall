@@ -9,7 +9,7 @@ from typing import Any
 from sqlalchemy import delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.db.models import AuditLog, BannedSession
+from backend.db.models import AlertHistory, AuditLog, BannedSession, SecuritySetting
 
 
 # ------------------------------------------------------------------------------
@@ -378,4 +378,140 @@ async def get_dashboard_stats(session: AsyncSession) -> dict[str, Any]:
             for tname, count in blocked_tool_names.most_common(10)
         ],
         "top_offenders": top_offenders,
+    }
+
+
+# ------------------------------------------------------------------------------
+# Runtime Security Settings CRUD (Rate-Limit Config & Alert Webhook Rules)
+# ------------------------------------------------------------------------------
+
+
+async def get_setting(session: AsyncSession, key: str) -> dict[str, Any] | None:
+    stmt = select(SecuritySetting).where(SecuritySetting.key == key)
+    row = (await session.execute(stmt)).scalar_one_or_none()
+    return dict(row.value) if row is not None else None
+
+
+async def upsert_setting(
+    session: AsyncSession, key: str, value: dict[str, Any]
+) -> SecuritySetting:
+    stmt = select(SecuritySetting).where(SecuritySetting.key == key)
+    row = (await session.execute(stmt)).scalar_one_or_none()
+    now_utc = datetime.now(timezone.utc)
+    if row is not None:
+        row.value = value
+        row.updated_at = now_utc
+    else:
+        row = SecuritySetting(key=key, value=value, updated_at=now_utc)
+        session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+# ------------------------------------------------------------------------------
+# Alert Delivery History CRUD
+# ------------------------------------------------------------------------------
+
+
+async def create_alert_history(
+    session: AsyncSession,
+    *,
+    alert_id: str,
+    event_type: str,
+    severity: str,
+    title: str,
+    message: str,
+    session_id: str,
+    risk_score: float,
+    channels: list[str],
+    delivery_status: str,
+    error_detail: str = "",
+) -> AlertHistory:
+    row = AlertHistory(
+        alert_id=alert_id,
+        timestamp=datetime.now(timezone.utc),
+        event_type=event_type,
+        severity=severity,
+        title=title[:250],
+        message=message[:1000],
+        session_id=session_id or "anonymous",
+        risk_score=round(float(risk_score), 4),
+        channels=channels,
+        delivery_status=delivery_status,
+        error_detail=error_detail[:500],
+    )
+    session.add(row)
+    await session.commit()
+    await session.refresh(row)
+    return row
+
+
+async def list_alert_history(
+    session: AsyncSession, *, limit: int = 50
+) -> list[AlertHistory]:
+    stmt = (
+        select(AlertHistory)
+        .order_by(desc(AlertHistory.timestamp), desc(AlertHistory.id))
+        .limit(limit)
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+# ------------------------------------------------------------------------------
+# Session Forensic Timeline & Cumulative Risk Curve
+# ------------------------------------------------------------------------------
+
+
+async def get_session_timeline(
+    session: AsyncSession, identifier: str, *, limit: int = 100
+) -> dict[str, Any]:
+    """Return chronological logs and cumulative risk trajectory for a session or IP."""
+    ident = identifier.strip()
+    stmt = (
+        select(AuditLog)
+        .where(or_(AuditLog.session_id == ident, AuditLog.client_ip == ident))
+        .order_by(AuditLog.timestamp.asc(), AuditLog.id.asc())
+        .limit(limit)
+    )
+    rows = list((await session.execute(stmt)).scalars().all())
+    active_ban = await get_active_ban(session, ident)
+
+    cumulative = 0.0
+    blocked_count = 0
+    redacted_count = 0
+    risk_curve: list[dict[str, Any]] = []
+    events: list[dict[str, Any]] = []
+
+    for idx, row in enumerate(rows, start=1):
+        cumulative = round(cumulative + float(row.risk_score), 3)
+        if row.action in ("BLOCK", "BANNED", "RATE_LIMITED"):
+            blocked_count += 1
+        elif row.action == "REDACT":
+            redacted_count += 1
+
+        ts = row.timestamp
+        if ts.tzinfo is None:
+            ts = ts.replace(tzinfo=timezone.utc)
+        risk_curve.append(
+            {
+                "step": idx,
+                "time": ts.strftime("%H:%M:%S"),
+                "event_risk": round(float(row.risk_score), 3),
+                "cumulative_risk": cumulative,
+                "action": row.action,
+                "category": row.threat_category,
+            }
+        )
+        events.append(row.to_dict())
+
+    return {
+        "identifier": ident,
+        "total_events": len(rows),
+        "blocked_count": blocked_count,
+        "redacted_count": redacted_count,
+        "total_cumulative_risk": round(cumulative, 3),
+        "active_ban": active_ban.to_dict() if active_ban is not None else None,
+        "risk_curve": risk_curve,
+        "events": list(reversed(events)),
     }

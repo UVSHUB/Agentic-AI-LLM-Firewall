@@ -99,6 +99,12 @@ async def lifespan(_app: FastAPI):
     factory = get_session_factory()
     async with factory() as db_sess:
         await runtime.rate_limiter.load_active_bans_from_db(db_sess)
+        saved_rl = await crud.get_setting(db_sess, "rate_limit_config")
+        if saved_rl:
+            runtime.rate_limiter.update_config(**saved_rl)
+        saved_alert = await crud.get_setting(db_sess, "alert_config")
+        if saved_alert:
+            runtime.alerter.update_config(**saved_alert)
     logger.info(
         "SentinelGate started | provider=%s | injection=%s | pii=%s | rate_limit=%d/%ds | auto_ban=%d viol / %.1f risk",
         settings.resolved_provider,

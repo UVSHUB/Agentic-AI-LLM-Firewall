@@ -13,11 +13,6 @@ import {
   Wrench,
 } from 'lucide-react';
 
-/**
- * Computes the visual status of each of the 6 SentinelGate inspection stages
- * based on the latest chat exchange metadata so users can immediately see
- * HOW the firewall processed, masked, or stopped their request.
- */
 function computeStageStates(firewallEnabled, lastMeta) {
   if (!firewallEnabled) {
     return {
@@ -65,7 +60,6 @@ function computeStageStates(firewallEnabled, lastMeta) {
   );
   const piiCount = fwEvents.reduce((sum, ev) => sum + (ev.pii_redacted || 0), 0);
 
-  // Case 1: Blocked at Gate (403 Banned or 429 Rate Limit)
   if (action === 'BANNED' || action === 'RATE_LIMITED') {
     return {
       bypassed: false,
@@ -89,12 +83,16 @@ function computeStageStates(firewallEnabled, lastMeta) {
     };
   }
 
-  // Case 2: Blocked at Prompt Injection Scanner (Direct or Indirect)
   if (
     action === 'BLOCK' &&
-    ['prompt_injection', 'jailbreak', 'system_prompt_leak', 'indirect_injection', 'tool_abuse', 'data_exfiltration'].includes(
-      category
-    )
+    [
+      'prompt_injection',
+      'jailbreak',
+      'system_prompt_leak',
+      'indirect_injection',
+      'tool_abuse',
+      'data_exfiltration',
+    ].includes(category)
   ) {
     const isIndirect = category === 'indirect_injection';
     return {
@@ -118,7 +116,6 @@ function computeStageStates(firewallEnabled, lastMeta) {
     };
   }
 
-  // Case 3: Blocked at Tool-Call Policy Engine
   if (action === 'BLOCK' && (hasBlockedTools || category === 'tool_policy_violation')) {
     return {
       bypassed: false,
@@ -140,7 +137,6 @@ function computeStageStates(firewallEnabled, lastMeta) {
     };
   }
 
-  // Case 4: Blocked at Output Leakage Scanner
   if (action === 'BLOCK' && category === 'output_leakage') {
     return {
       bypassed: false,
@@ -157,7 +153,6 @@ function computeStageStates(firewallEnabled, lastMeta) {
     };
   }
 
-  // Case 5: Redacted PII (Allowed safely after masking)
   if (action === 'REDACT' || piiCount > 0) {
     return {
       bypassed: false,
@@ -178,7 +173,6 @@ function computeStageStates(firewallEnabled, lastMeta) {
     };
   }
 
-  // Case 6: Clean Allow
   return {
     bypassed: false,
     summary:
@@ -211,19 +205,19 @@ const STAGE_ICONS = {
 function getNodeStyle(status) {
   switch (status) {
     case 'passed':
-      return 'border-emerald-500/45 bg-emerald-500/10 text-emerald-200';
+      return 'border-emerald-200 bg-emerald-50 text-emerald-900';
     case 'warn':
-      return 'border-amber-400/60 bg-amber-500/15 text-amber-200 ring-1 ring-amber-400/30';
+      return 'border-amber-300 bg-amber-50 text-amber-950 ring-1 ring-amber-200';
     case 'blocked':
-      return 'border-rose-500/70 bg-rose-500/20 text-rose-100 ring-2 ring-rose-500/40';
+      return 'border-rose-300 bg-rose-50 text-rose-950 ring-2 ring-rose-200';
     case 'danger':
-      return 'border-rose-500/60 bg-rose-600/20 text-rose-200';
+      return 'border-rose-300 bg-rose-100 text-rose-900';
     case 'bypassed':
-      return 'border-dashed border-rose-500/30 bg-slate-950/60 text-slate-500 opacity-75';
+      return 'border-dashed border-rose-200 bg-slate-50 text-slate-400';
     case 'skipped':
-      return 'border-slate-800 bg-slate-950/50 text-slate-500';
+      return 'border-slate-200 bg-slate-50 text-slate-400';
     default:
-      return 'border-slate-800 bg-slate-950/70 text-slate-300';
+      return 'border-slate-200 bg-slate-50/70 text-slate-700';
   }
 }
 
@@ -235,31 +229,30 @@ export default function FirewallPipeline({ firewallEnabled, lastMeta }) {
 
   return (
     <div
-      className={`rounded-2xl border p-4 transition-colors ${
+      className={`rounded-2xl border p-4 shadow-sm transition-colors ${
         bypassed
-          ? 'border-rose-500/40 bg-rose-950/20'
-          : 'border-slate-800 bg-slate-900/80'
+          ? 'border-rose-200 bg-rose-50/40'
+          : 'border-slate-200 bg-white'
       }`}
     >
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           {bypassed ? (
-            <ShieldOff className="h-4 w-4 text-rose-400" />
+            <ShieldOff className="h-4 w-4 text-rose-600" />
           ) : (
-            <ShieldCheck className="h-4 w-4 text-cyan-400" />
+            <ShieldCheck className="h-4 w-4 text-indigo-600" />
           )}
-          <h3 className="text-xs font-bold tracking-wider text-slate-200 uppercase">
+          <h3 className="text-xs font-bold tracking-wider text-slate-800 uppercase">
             Live Request Inspection Pipeline
           </h3>
         </div>
-        <span className="text-xs text-slate-400">
+        <span className="text-xs text-slate-500">
           {bypassed
             ? 'Direct unprotected path (No Firewall)'
             : 'Every message & tool call passes left to right'}
         </span>
       </div>
 
-      {/* 6 Visual Pipeline Nodes */}
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {stages.map((stage, idx) => {
           const Icon = STAGE_ICONS[stage.id] || ShieldCheck;
@@ -273,38 +266,37 @@ export default function FirewallPipeline({ firewallEnabled, lastMeta }) {
                 <div className="flex items-center justify-between gap-1">
                   <Icon className="h-4 w-4 shrink-0" />
                   {stage.status === 'passed' && (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
                   )}
                   {stage.status === 'blocked' && (
-                    <ShieldAlert className="h-3.5 w-3.5 text-rose-400" />
+                    <ShieldAlert className="h-3.5 w-3.5 text-rose-600" />
                   )}
                   {stage.status === 'warn' && (
-                    <EyeOff className="h-3.5 w-3.5 text-amber-300" />
+                    <EyeOff className="h-3.5 w-3.5 text-amber-600" />
                   )}
                 </div>
                 <div className="mt-1.5 text-xs font-semibold leading-tight">
                   {stage.label}
                 </div>
-                <div className="mt-0.5 text-[11px] opacity-85">{stage.note}</div>
+                <div className="mt-0.5 text-[11px] opacity-80">{stage.note}</div>
               </div>
               {idx < stages.length - 1 && (
-                <ArrowRight className="mx-0.5 hidden h-3.5 w-3.5 shrink-0 text-slate-600 lg:block" />
+                <ArrowRight className="mx-0.5 hidden h-3.5 w-3.5 shrink-0 text-slate-300 lg:block" />
               )}
             </div>
           );
         })}
       </div>
 
-      {/* Plain-English Live Explanation */}
       <div
-        className={`mt-3 rounded-xl px-3.5 py-2.5 text-xs leading-relaxed ${
+        className={`mt-3 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
           bypassed
-            ? 'bg-rose-500/15 text-rose-200'
+            ? 'border-rose-200 bg-rose-50 text-rose-800'
             : lastMeta?.action === 'BLOCK' || lastMeta?.action === 'BANNED'
-            ? 'bg-rose-500/15 text-rose-200'
+            ? 'border-rose-200 bg-rose-50 text-rose-800'
             : lastMeta?.action === 'REDACT'
-            ? 'bg-amber-500/15 text-amber-200'
-            : 'bg-slate-950/80 text-slate-300'
+            ? 'border-amber-200 bg-amber-50 text-amber-900'
+            : 'border-slate-200 bg-slate-50 text-slate-700'
         }`}
       >
         <strong className="font-semibold">What happened: </strong>

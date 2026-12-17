@@ -1,10 +1,19 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
-  --scrollbar-track: #0f172a;
-  --scrollbar-thumb: #334155;
+  color-scheme: light;
+  --scrollbar-track: #f1f5f9;
+  --scrollbar-thumb: #cbd5e1;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+body {
+  background-color: #f8fafc;
+  background-image:
+    radial-gradient(ellipse 75% 45% at 12% -8%, rgba(99, 102, 241, 0.08), transparent 60%),
+    radial-gradient(ellipse 65% 45% at 88% -8%, rgba(14, 165, 233, 0.08), transparent 60%);
+  background-attachment: fixed;
+  color: #0f172a;
 }
 
 @supports not (scrollbar-color: auto) {
@@ -12,37 +21,39 @@
     scrollbar-width: auto;
   }
   *::-webkit-scrollbar {
-    width: 10px;
-    height: 10px;
+    width: 9px;
+    height: 9px;
   }
   *::-webkit-scrollbar-track {
     background: var(--scrollbar-track);
   }
   *::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
-    border-radius: 6px;
+    border-radius: 9999px;
   }
 }
 
-/* Native Modal Dialog: prevent scroll chaining & style backdrop */
+/* Native Modal Dialog: modern light card + scroll chaining containment */
 dialog.sg-dialog:modal {
   overscroll-behavior: contain;
   margin: auto;
   max-height: min(90dvh, 880px);
-  max-width: min(94vw, 960px);
+  max-width: min(94vw, 980px);
   width: 100%;
   padding: 0;
-  border: 1px solid rgb(51 65 85 / 0.9);
-  border-radius: 1rem;
-  background: #0b1120;
-  color: #f1f5f9;
-  box-shadow: 0 25px 60px -15px rgba(0, 0, 0, 0.85);
+  border: 1px solid #e2e8f0;
+  border-radius: 1.15rem;
+  background: #ffffff;
+  color: #0f172a;
+  box-shadow:
+    0 25px 50px -12px rgba(15, 23, 42, 0.2),
+    0 0 0 1px rgba(15, 23, 42, 0.04);
 }
 
 dialog.sg-dialog::backdrop {
   overflow: hidden;
   overscroll-behavior: contain;
-  background-color: rgba(2, 6, 23, 0.78);
+  background-color: rgba(15, 23, 42, 0.42);
   backdrop-filter: blur(4px);
 }
 
@@ -52,7 +63,7 @@ dialog.sg-dialog::backdrop {
   max-inline-size: 100%;
   max-block-size: min(560px, 68vh);
   container-type: inline-size;
-  border-radius: 0.75rem;
+  border-radius: 0.85rem;
 }
 
 .sg-table {
@@ -60,18 +71,18 @@ dialog.sg-dialog::backdrop {
   border-collapse: separate;
   border-spacing: 0;
   --label-1: "Time";
-  --label-2: "Action";
-  --label-3: "Category";
-  --label-4: "Prompt / Payload";
+  --label-2: "Result";
+  --label-3: "Session";
+  --label-4: "Message";
   --label-5: "Risk";
-  --label-6: "Latency";
+  --label-6: "Details";
 }
 
 .sg-table thead {
   position: sticky;
   inset-block-start: 0;
   z-index: 2;
-  background: #0f172a;
+  background: #f8fafc;
 }
 
 @container (width < 640px) {
@@ -90,19 +101,20 @@ dialog.sg-dialog::backdrop {
 
   .sg-table tbody tr {
     margin-block-end: 0.85rem;
-    border: 1px solid rgb(30 41 59);
+    border: 1px solid #e2e8f0;
     border-radius: 0.75rem;
-    padding: 0.5rem;
-    background: rgb(15 23 42 / 0.8);
+    padding: 0.6rem;
+    background: #ffffff;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
   }
 
   .sg-table td {
     padding-block: 0.35rem;
   }
 
-  .sg-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: 600; color: #94a3b8; }
-  .sg-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: 600; color: #94a3b8; }
-  .sg-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: 600; color: #94a3b8; }
-  .sg-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; color: #94a3b8; }
-  .sg-table td:nth-child(6)::before { content: var(--label-6) ": "; font-weight: 600; color: #94a3b8; }
+  .sg-table td:nth-child(2)::before { content: var(--label-2) ": "; font-weight: 600; color: #64748b; }
+  .sg-table td:nth-child(3)::before { content: var(--label-3) ": "; font-weight: 600; color: #64748b; }
+  .sg-table td:nth-child(4)::before { content: var(--label-4) ": "; font-weight: 600; color: #64748b; }
+  .sg-table td:nth-child(5)::before { content: var(--label-5) ": "; font-weight: 600; color: #64748b; }
+  .sg-table td:nth-child(6)::before { content: var(--label-6) ": "; font-weight: 600; color: #64748b; }
 }
