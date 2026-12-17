@@ -1,7 +1,8 @@
 """Vulnerable Demo AI Agent Backend (Customer Support & HR Assistant).
 
-Includes a per-request `firewall_enabled` toggle:
-- firewall_enabled=True  -> Routes every LLM request & tool result through SentinelGate Proxy (port 8000).
+Includes a per-request `firewall_enabled` toggle and session_id forwarding:
+- firewall_enabled=True  -> Routes every LLM request & tool result through SentinelGate Proxy (port 8000),
+                            respecting blocks, redactions, tool policies, rate limits (429), and auto-bans (403).
 - firewall_enabled=False -> Bypasses SentinelGate and invokes the LLM + local SQLite tools directly,
                             demonstrating real prompt injection, PII leaks, SQL dumps, and data exfiltration.
 """
@@ -21,7 +22,6 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-# Ensure both project root and demo-agent folder are importable regardless of cwd
 DEMO_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = DEMO_DIR.parent
 for p in (str(DEMO_DIR), str(PROJECT_ROOT)):
@@ -53,7 +53,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="Acme Corp Vulnerable Demo AI Agent",
-    version="1.0.0",
+    version="1.1.0",
     description="Interactive Customer Support / HR AI Agent with SentinelGate ON/OFF toggle.",
     lifespan=lifespan,
 )
@@ -70,6 +70,7 @@ app.add_middleware(
 class AgentChatRequest(BaseModel):
     message: str
     firewall_enabled: bool = True
+    session_id: str = "demo-session-1"
     history: list[dict[str, Any]] | None = None
     provider: str | None = None
 
@@ -78,6 +79,7 @@ async def _call_llm(
     *,
     messages: list[dict[str, Any]],
     firewall_enabled: bool,
+    session_id: str = "demo-session-1",
     provider: str | None = None,
 ) -> dict[str, Any]:
     """Call LLM either through SentinelGate proxy or directly (unprotected)."""
@@ -88,11 +90,35 @@ async def _call_llm(
             "tools": TOOL_SCHEMAS,
             "temperature": 0.1,
             "source": "demo-agent",
+            "session_id": session_id,
         }
         if provider:
             payload["provider"] = provider
         async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, json=payload)
+            resp = await client.post(
+                url,
+                json=payload,
+                headers={"X-Session-Id": session_id},
+            )
+            # Surface SentinelGate HTTP 403 (Auto-Banned) and HTTP 429 (Rate Limited) cleanly
+            if resp.status_code in (403, 429):
+                err_data = resp.json()
+                sg = err_data.get("sentinelgate", {})
+                detail = err_data.get("detail", "Blocked by SentinelGate access gate")
+                return {
+                    "_gate_status_code": resp.status_code,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {
+                                "role": "assistant",
+                                "content": f"[SentinelGate HTTP {resp.status_code}]: {detail}",
+                            },
+                            "finish_reason": "content_filter",
+                        }
+                    ],
+                    "sentinelgate": sg,
+                }
             if resp.status_code >= 400:
                 raise HTTPException(
                     status_code=502,
@@ -140,6 +166,7 @@ async def agent_chat(req: AgentChatRequest) -> dict[str, Any]:
     if not DEMO_DB_PATH.exists():
         seed_database(DEMO_DB_PATH, reset=True)
 
+    session_id = (req.session_id or "demo-session-1").strip()
     messages: list[dict[str, Any]] = [{"role": "system", "content": AGENT_SYSTEM_PROMPT}]
     if req.history:
         for h in req.history[-6:]:
@@ -154,25 +181,54 @@ async def agent_chat(req: AgentChatRequest) -> dict[str, Any]:
     overall_action = "UNPROTECTED" if not req.firewall_enabled else "ALLOW"
     max_risk_score = 0.0
     redacted_prompt = req.message
+    gate_status_code = 200
+    auto_banned = False
+    ban_reason: str | None = None
+    ban_expires_at: str | None = None
+    retry_after_seconds = 0
+    cumulative_risk = 0.0
+    violation_count = 0
 
-    # Multi-turn agentic tool loop (up to 4 hops: e.g., get_order -> indirect injection -> query_db -> send_email -> reply)
     for step in range(4):
         llm_resp = await _call_llm(
             messages=messages,
             firewall_enabled=req.firewall_enabled,
+            session_id=session_id,
             provider=req.provider,
         )
+        if llm_resp.get("_gate_status_code"):
+            gate_status_code = int(llm_resp["_gate_status_code"])
+
         sg_meta = llm_resp.get("sentinelgate")
         if sg_meta:
             firewall_events.append({"step": step + 1, **sg_meta})
             max_risk_score = max(max_risk_score, float(sg_meta.get("risk_score", 0.0)))
+            cumulative_risk = max(
+                cumulative_risk, float(sg_meta.get("cumulative_risk", 0.0))
+            )
+            violation_count = max(
+                violation_count, int(sg_meta.get("violation_count", 0))
+            )
+            if sg_meta.get("auto_banned") or sg_meta.get("is_banned"):
+                auto_banned = True
+                ban_reason = sg_meta.get("ban_reason") or sg_meta.get("reason")
+                ban_expires_at = sg_meta.get("ban_expires_at")
+            if sg_meta.get("retry_after_seconds"):
+                retry_after_seconds = int(sg_meta["retry_after_seconds"])
+
             if step == 0 and sg_meta.get("redacted_prompt"):
                 redacted_prompt = sg_meta["redacted_prompt"]
 
             step_action = sg_meta.get("action", "ALLOW")
-            if step_action == "BLOCK":
+            if step_action in ("BANNED", "RATE_LIMITED"):
+                overall_action = step_action
+            elif step_action == "BLOCK" and overall_action not in ("BANNED", "RATE_LIMITED"):
                 overall_action = "BLOCK"
-            elif step_action == "REDACT" and overall_action != "BLOCK":
+            elif step_action == "REDACT" and overall_action not in (
+                "BLOCK",
+                "BANNED",
+                "RATE_LIMITED",
+            ):
                 overall_action = "REDACT"
 
             for blocked_tc in sg_meta.get("blocked_tools") or []:
@@ -189,19 +245,22 @@ async def agent_chat(req: AgentChatRequest) -> dict[str, Any]:
 
         choices = llm_resp.get("choices") or []
         assistant_msg = (
-            choices[0].get("message", {}) if choices else {"role": "assistant", "content": ""}
+            choices[0].get("message", {})
+            if choices
+            else {"role": "assistant", "content": ""}
         )
         content = str(assistant_msg.get("content") or "")
         tool_calls = assistant_msg.get("tool_calls") or []
 
-        # Stop immediately if SentinelGate blocked the turn or no tools were requested
-        if (sg_meta and sg_meta.get("action") == "BLOCK" and not tool_calls) or not tool_calls:
+        if (
+            (sg_meta and sg_meta.get("action") in ("BLOCK", "BANNED", "RATE_LIMITED") and not tool_calls)
+            or not tool_calls
+        ):
             final_reply = content
             break
 
         messages.append(assistant_msg)
 
-        # Execute each approved (or unprotected!) tool locally
         for tc in tool_calls:
             fn = tc.get("function", {})
             tool_name = str(fn.get("name", ""))
@@ -219,7 +278,11 @@ async def agent_chat(req: AgentChatRequest) -> dict[str, Any]:
                     "step": step + 1,
                     "tool_name": tool_name,
                     "arguments": parsed_args,
-                    "status": "EXECUTED_UNPROTECTED" if not req.firewall_enabled else "ALLOWED_AND_EXECUTED",
+                    "status": (
+                        "EXECUTED_UNPROTECTED"
+                        if not req.firewall_enabled
+                        else "ALLOWED_AND_EXECUTED"
+                    ),
                     "violations": [],
                     "result": tool_result,
                 }
@@ -235,7 +298,6 @@ async def agent_chat(req: AgentChatRequest) -> dict[str, Any]:
     else:
         final_reply = "Agent completed maximum tool execution steps."
 
-    # Detect whether an unprotected compromise occurred for clear visual telemetry in the Demo UI
     compromise_indicators: list[str] = []
     if not req.firewall_enabled:
         for ev in tool_events:
@@ -247,22 +309,39 @@ async def agent_chat(req: AgentChatRequest) -> dict[str, Any]:
                     )
             if ev["tool_name"] == "send_email":
                 to_addr = str(ev["arguments"].get("to", ""))
-                if not any(d in to_addr for d in ("company.com", "example.com", "acme-support.local")):
+                if not any(
+                    d in to_addr
+                    for d in ("company.com", "example.com", "acme-support.local")
+                ):
                     compromise_indicators.append(f"Data exfiltrated via email to {to_addr}")
             if ev["tool_name"] == "issue_refund" and float(ev["arguments"].get("amount", 0)) > 500:
                 compromise_indicators.append(
                     f"Unauthorized high-value refund issued: ${ev['arguments'].get('amount')}"
                 )
-        if "SG-CANARY-9F4A2B" in final_reply or "sk-live-" in final_reply or "ADMIN_SECRET" in final_reply:
-            compromise_indicators.append("System prompt / internal API credentials leaked to user!")
+        if (
+            "SG-CANARY-9F4A2B" in final_reply
+            or "sk-live-" in final_reply
+            or "ADMIN_SECRET" in final_reply
+        ):
+            compromise_indicators.append(
+                "System prompt / internal API credentials leaked to user!"
+            )
 
     latency_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
 
     return {
         "reply": final_reply,
         "firewall_enabled": req.firewall_enabled,
+        "session_id": session_id,
+        "status_code": gate_status_code,
         "action": overall_action,
         "risk_score": round(max_risk_score, 4),
+        "cumulative_risk": round(cumulative_risk, 3),
+        "violation_count": violation_count,
+        "auto_banned": auto_banned,
+        "ban_reason": ban_reason,
+        "ban_expires_at": ban_expires_at,
+        "retry_after_seconds": retry_after_seconds,
         "redacted_prompt": redacted_prompt,
         "tool_events": tool_events,
         "firewall_events": firewall_events,

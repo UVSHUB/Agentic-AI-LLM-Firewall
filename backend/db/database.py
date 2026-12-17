@@ -1,4 +1,4 @@
-"""Async SQLAlchemy database connection and session management.
+"""Async SQLAlchemy database connection, session management, and schema bootstrap.
 
 Defaults to SQLite via aiosqlite for zero-setup local deployment.
 To switch to PostgreSQL, update DATABASE_URL to:
@@ -8,6 +8,8 @@ To switch to PostgreSQL, update DATABASE_URL to:
 from __future__ import annotations
 
 from collections.abc import AsyncGenerator
+
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -59,13 +61,36 @@ def get_session_factory() -> async_sessionmaker[AsyncSession]:
     return _session_factory
 
 
+async def _ensure_sqlite_columns(conn) -> None:
+    """Safely add newly introduced columns when upgrading an existing SQLite audit DB."""
+    if not str(conn.engine.url).startswith("sqlite"):
+        return
+    result = await conn.execute(text("PRAGMA table_info(audit_logs)"))
+    existing_cols = {row[1] for row in result.fetchall()}
+    if not existing_cols:
+        return
+    if "session_id" not in existing_cols:
+        await conn.execute(
+            text(
+                "ALTER TABLE audit_logs ADD COLUMN session_id VARCHAR(128) NOT NULL DEFAULT 'anonymous'"
+            )
+        )
+    if "client_ip" not in existing_cols:
+        await conn.execute(
+            text(
+                "ALTER TABLE audit_logs ADD COLUMN client_ip VARCHAR(64) NOT NULL DEFAULT '127.0.0.1'"
+            )
+        )
+
+
 async def init_db(engine: AsyncEngine | None = None) -> None:
-    """Create all database tables if they do not yet exist."""
+    """Create all database tables (audit_logs, banned_sessions) and migrate SQLite columns."""
     from backend.db import models  # noqa: F401 - ensures ORM metadata is registered
 
     target_engine = engine or get_engine()
     async with target_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
+        await _ensure_sqlite_columns(conn)
 
 
 async def close_db() -> None:

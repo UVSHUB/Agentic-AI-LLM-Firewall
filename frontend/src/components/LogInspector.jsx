@@ -1,19 +1,38 @@
 import React, { useEffect, useRef } from 'react';
 import {
   AlertTriangle,
+  Ban,
   CheckCircle2,
   Clock,
   Cpu,
   EyeOff,
   FileCode2,
+  Gauge,
   ShieldAlert,
   ShieldCheck,
+  UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
 
 function ActionBadge({ action }) {
   const upper = (action || 'ALLOW').toUpperCase();
+  if (upper === 'BANNED') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600/25 px-3 py-1 text-xs font-bold text-rose-200 ring-1 ring-rose-500/60">
+        <Ban className="h-3.5 w-3.5" />
+        BANNED (403)
+      </span>
+    );
+  }
+  if (upper === 'RATE_LIMITED') {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-500/20 px-3 py-1 text-xs font-bold text-orange-200 ring-1 ring-orange-500/50">
+        <Gauge className="h-3.5 w-3.5" />
+        RATE LIMITED (429)
+      </span>
+    );
+  }
   if (upper === 'BLOCK') {
     return (
       <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/15 px-3 py-1 text-xs font-semibold text-rose-300 ring-1 ring-rose-500/40">
@@ -123,10 +142,10 @@ export default function LogInspector({ log, onClose }) {
           {/* Body */}
           <div className="space-y-5 overflow-y-auto px-6 py-5">
             {/* Metadata Strip */}
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
                 <div className="text-xs text-slate-400">Risk Score</div>
-                <div className="mt-1 flex items-baseline gap-2">
+                <div className="mt-1 flex items-baseline gap-1.5">
                   <span
                     className={`font-mono text-xl font-bold ${
                       log.risk_score >= 0.65
@@ -145,7 +164,18 @@ export default function LogInspector({ log, onClose }) {
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
                 <div className="flex items-center gap-1 text-xs text-slate-400">
-                  <Clock className="h-3.5 w-3.5" /> Proxy Latency
+                  <UserCheck className="h-3.5 w-3.5" /> Session / IP
+                </div>
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-cyan-300">
+                  {log.session_id || 'anonymous'}
+                </div>
+                <div className="font-mono text-[10px] text-slate-500">
+                  {log.client_ip || '127.0.0.1'}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
+                <div className="flex items-center gap-1 text-xs text-slate-400">
+                  <Clock className="h-3.5 w-3.5" /> Latency
                 </div>
                 <div className="mt-1 font-mono text-xl font-bold text-cyan-300">
                   {log.latency_ms.toFixed(1)} ms
@@ -153,15 +183,18 @@ export default function LogInspector({ log, onClose }) {
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
                 <div className="flex items-center gap-1 text-xs text-slate-400">
-                  <Cpu className="h-3.5 w-3.5" /> Provider / Model
+                  <Cpu className="h-3.5 w-3.5" /> Provider
                 </div>
-                <div className="mt-1 truncate font-mono text-sm font-semibold text-slate-200">
-                  {log.provider} / {log.model}
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-slate-200">
+                  {log.provider}
+                </div>
+                <div className="truncate font-mono text-[10px] text-slate-500">
+                  {log.model}
                 </div>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-3">
-                <div className="text-xs text-slate-400">Threat Category</div>
-                <div className="mt-1 font-mono text-sm font-semibold text-slate-200">
+                <div className="text-xs text-slate-400">Category</div>
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-slate-200">
                   {log.threat_category || 'none'}
                 </div>
               </div>

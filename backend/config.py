@@ -76,6 +76,31 @@ class Settings(BaseSettings):
         default="SG-CANARY-9F4A2B", alias="SYSTEM_PROMPT_CANARY"
     )
 
+    # Sliding-Window Rate Limiting & Auto-Ban Engine
+    rate_limit_requests_per_minute: int = Field(
+        default=30, alias="RATE_LIMIT_REQUESTS_PER_MINUTE"
+    )
+    rate_limit_window_seconds: int = Field(
+        default=60, alias="RATE_LIMIT_WINDOW_SECONDS"
+    )
+    risk_window_seconds: int = Field(default=300, alias="RISK_WINDOW_SECONDS")
+    auto_ban_cumulative_risk: float = Field(
+        default=2.4, alias="AUTO_BAN_CUMULATIVE_RISK"
+    )
+    auto_ban_max_violations: int = Field(
+        default=3, alias="AUTO_BAN_MAX_VIOLATIONS"
+    )
+    auto_ban_duration_seconds: int = Field(
+        default=900, alias="AUTO_BAN_DURATION_SECONDS"
+    )
+
+    # Real-Time Threat Alerting (WebSockets + Optional Slack / Discord Webhooks)
+    alert_min_risk_score: float = Field(
+        default=0.75, alias="ALERT_MIN_RISK_SCORE"
+    )
+    slack_webhook_url: str = Field(default="", alias="SLACK_WEBHOOK_URL")
+    discord_webhook_url: str = Field(default="", alias="DISCORD_WEBHOOK_URL")
+
     @property
     def resolved_provider(self) -> str:
         """Determine effective LLM provider based on configured mode and keys."""
