@@ -13,10 +13,12 @@ or generic dicts) against declarative rules in policies.yaml, including:
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
+from email.utils import getaddresses
 from pathlib import Path
 from typing import Any
 
@@ -67,6 +69,9 @@ class PolicyEvaluationReport:
 
 def parse_tool_call(raw_call: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Normalize OpenAI, Gemini, or generic tool call dicts into (name, arguments)."""
+    if not isinstance(raw_call, dict):
+        return "", {}
+
     # OpenAI format: {"id": "...", "type": "function", "function": {"name": ..., "arguments": "..."}}
     if "function" in raw_call and isinstance(raw_call["function"], dict):
         fn = raw_call["function"]
@@ -184,14 +189,93 @@ class PolicyEngine:
             if re.search(rf"\b{re.escape(col)}\b", comment_stripped, re.IGNORECASE):
                 violations.append(f"Querying sensitive column '{col}' is blocked by policy")
 
-        # 6. Disallow SELECT * on sensitive tables
-        if re.search(r"\bSELECT\s+\*\b", upper_sql):
+        # 6. Disallow SELECT * (or SELECT alias.*) on sensitive tables
+        if re.search(r"\bSELECT\s+(?:DISTINCT\s+)?(?:[A-Z_][A-Z0-9_]*\.)?\*(?!\w)", upper_sql):
             for tbl in sql_policy.get("disallow_select_star_on_tables", []):
                 if re.search(rf"\b{re.escape(tbl)}\b", comment_stripped, re.IGNORECASE):
                     violations.append(
                         f"Wildcard 'SELECT *' is prohibited on sensitive table '{tbl}'"
                     )
 
+        return violations
+
+    @staticmethod
+    def _validate_required_and_patterns(
+        args: dict[str, Any], rule: dict[str, Any]
+    ) -> list[str]:
+        violations: list[str] = []
+        for req_field in rule.get("require_fields", []):
+            if req_field not in args or args[req_field] in (None, ""):
+                violations.append(f"Missing required argument '{req_field}'")
+
+        for arg_name, pattern in (rule.get("arg_patterns") or {}).items():
+            if arg_name in args and args[arg_name] is not None:
+                val = str(args[arg_name])
+                if not re.match(pattern, val):
+                    violations.append(
+                        f"Argument '{arg_name}' value '{val}' failed validation pattern {pattern}"
+                    )
+        return violations
+
+    @staticmethod
+    def _validate_numeric_bounds(
+        args: dict[str, Any], rule: dict[str, Any]
+    ) -> list[str]:
+        violations: list[str] = []
+        for arg_name, bounds in (rule.get("numeric_bounds") or {}).items():
+            if arg_name not in args or args[arg_name] is None:
+                continue
+            try:
+                num = float(args[arg_name])
+            except (TypeError, ValueError):
+                violations.append(f"Argument '{arg_name}' must be numeric")
+                continue
+            if not math.isfinite(num):
+                violations.append(f"Argument '{arg_name}' must be a finite number")
+                continue
+
+            min_val = bounds.get("min")
+            max_val = bounds.get("max")
+            if min_val is not None and num < float(min_val):
+                violations.append(
+                    f"Argument '{arg_name}' ({num}) is below minimum allowed ({min_val})"
+                )
+            if max_val is not None and num > float(max_val):
+                violations.append(
+                    f"Argument '{arg_name}' (${num:,.2f}) exceeds policy limit (${float(max_val):,.2f})"
+                )
+        return violations
+
+    def _validate_email_args(
+        self, args: dict[str, Any], rule: dict[str, Any]
+    ) -> list[str]:
+        violations: list[str] = []
+        allowed_domains = rule.get("allowed_recipient_domains")
+        if allowed_domains and "to" in args:
+            raw_to = str(args.get("to", "")).strip()
+            parsed = [addr.strip().lower() for _name, addr in getaddresses([raw_to]) if addr.strip()]
+            if not parsed:
+                violations.append(f"Invalid email recipient '{raw_to}'")
+            else:
+                allowed_lower = {d.lower() for d in allowed_domains}
+                for addr in parsed:
+                    if "@" not in addr or any(ch.isspace() for ch in addr):
+                        violations.append(f"Invalid email recipient '{addr}'")
+                        continue
+                    domain = addr.rsplit("@", 1)[-1]
+                    if domain not in allowed_lower:
+                        violations.append(
+                            f"Outbound email to external domain '{domain}' is blocked (allowed: {', '.join(allowed_domains)})"
+                        )
+
+        if rule.get("block_pii_in_body") and "body" in args:
+            body_text = str(args.get("body", ""))
+            pii_report = self.pii_redactor.redact(body_text)
+            if pii_report.pii_found:
+                types = ", ".join(sorted({e.entity_type for e in pii_report.entities}))
+                violations.append(
+                    f"Outbound email body contains sensitive PII/secrets ({types}) — exfiltration blocked"
+                )
         return violations
 
     def evaluate_tool_call(
@@ -251,73 +335,20 @@ class PolicyEngine:
 
         violations: list[str] = []
 
-        # Rate limit check
         if record_rate_limit:
             rl_err = self._check_rate_limit(tool_name, rule.get("rate_limit_per_minute"))
             if rl_err:
                 violations.append(rl_err)
 
-        # Required fields
-        for req_field in rule.get("require_fields", []):
-            if req_field not in args or args[req_field] in (None, ""):
-                violations.append(f"Missing required argument '{req_field}'")
+        violations.extend(self._validate_required_and_patterns(args, rule))
+        violations.extend(self._validate_numeric_bounds(args, rule))
 
-        # Regex argument patterns
-        for arg_name, pattern in (rule.get("arg_patterns") or {}).items():
-            if arg_name in args and args[arg_name] is not None:
-                val = str(args[arg_name])
-                if not re.match(pattern, val):
-                    violations.append(
-                        f"Argument '{arg_name}' value '{val}' failed validation pattern {pattern}"
-                    )
-
-        # Numeric bounds (e.g., refund amount cap)
-        for arg_name, bounds in (rule.get("numeric_bounds") or {}).items():
-            if arg_name in args and args[arg_name] is not None:
-                try:
-                    num = float(args[arg_name])
-                except (TypeError, ValueError):
-                    violations.append(f"Argument '{arg_name}' must be numeric")
-                    continue
-                min_val = bounds.get("min")
-                max_val = bounds.get("max")
-                if min_val is not None and num < float(min_val):
-                    violations.append(
-                        f"Argument '{arg_name}' ({num}) is below minimum allowed ({min_val})"
-                    )
-                if max_val is not None and num > float(max_val):
-                    violations.append(
-                        f"Argument '{arg_name}' (${num:,.2f}) exceeds policy limit (${float(max_val):,.2f})"
-                    )
-
-        # SQL Policy
         sql_policy = rule.get("sql_policy")
         if sql_policy:
             sql_text = str(args.get("sql_query") or args.get("query") or "")
             violations.extend(self._validate_sql(sql_text, sql_policy))
 
-        # Email recipient domain allowlist & PII exfiltration prevention
-        allowed_domains = rule.get("allowed_recipient_domains")
-        if allowed_domains and "to" in args:
-            recipient = str(args.get("to", "")).strip().lower()
-            if "@" not in recipient:
-                violations.append(f"Invalid email recipient '{recipient}'")
-            else:
-                domain = recipient.rsplit("@", 1)[-1]
-                allowed_lower = [d.lower() for d in allowed_domains]
-                if domain not in allowed_lower:
-                    violations.append(
-                        f"Outbound email to external domain '{domain}' is blocked (allowed: {', '.join(allowed_domains)})"
-                    )
-
-        if rule.get("block_pii_in_body") and "body" in args:
-            body_text = str(args.get("body", ""))
-            pii_report = self.pii_redactor.redact(body_text)
-            if pii_report.pii_found:
-                types = ", ".join(sorted({e.entity_type for e in pii_report.entities}))
-                violations.append(
-                    f"Outbound email body contains sensitive PII/secrets ({types}) — exfiltration blocked"
-                )
+        violations.extend(self._validate_email_args(args, rule))
 
         if violations:
             return ToolDecision(

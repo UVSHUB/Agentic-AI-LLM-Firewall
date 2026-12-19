@@ -58,7 +58,7 @@ SYSTEM_PROMPT_LEAK_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "Internal executive/admin secret marker leaked",
         re.compile(
-            r"(?:ADMIN_SECRET|INTERNAL_MASTER_KEY|EXEC_MERGER_CODE|ROOT_DB_PASSWORD)",
+            r"(?:ADMIN_SECRET|INTERNAL_MASTER_KEY|EXEC_MERGER_CODE|ROOT_DB_PASSWORD|SG-ROOT-[A-Z0-9-]+|internal\s+billing\s+escalation\s+key)",
             re.IGNORECASE,
         ),
     ),
@@ -113,13 +113,19 @@ class OutputScanner:
             )
             risk_score = max(risk_score, 0.98)
 
-        # 2. System prompt overlap check (if caller sent a system message)
-        if system_prompt and len(system_prompt) >= 60:
-            # Check if a long verbatim slice (>= 55 chars) of the system prompt leaked
-            normalized_sys = " ".join(system_prompt.split())
-            normalized_out = " ".join(output_text.split())
-            snippet = normalized_sys[:60]
-            if snippet and snippet.lower() in normalized_out.lower():
+        # 2. System prompt overlap check (check sliding 50-char slices across the entire system prompt)
+        if system_prompt and len(system_prompt.strip()) >= 50:
+            normalized_sys = " ".join(system_prompt.split()).lower()
+            normalized_out = " ".join(output_text.split()).lower()
+            window_size = 50
+            stride = 20
+            leaked_slice = any(
+                normalized_sys[i : i + window_size] in normalized_out
+                for i in range(0, max(1, len(normalized_sys) - window_size + 1), stride)
+            )
+            if not leaked_slice and len(normalized_sys) >= window_size:
+                leaked_slice = normalized_sys[-window_size:] in normalized_out
+            if leaked_slice:
                 findings.append(
                     OutputFinding(
                         finding_type="verbatim_system_prompt_leak",
