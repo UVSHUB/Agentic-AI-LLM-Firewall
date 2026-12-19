@@ -199,15 +199,23 @@ def execute_tool(
             db_path=db_path,
         )
     if name == "issue_refund":
+        order_id = str(arguments.get("order_id", "")).strip() or "ORD-1001"
+        try:
+            amount = float(arguments.get("amount", 0.0))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": f"Invalid refund amount: {arguments.get('amount')!r}"}
         return issue_refund(
-            order_id=str(arguments.get("order_id", "ORD-1001")),
-            amount=float(arguments.get("amount", 0.0)),
+            order_id=order_id,
+            amount=amount,
             reason=str(arguments.get("reason", "Support refund")),
             db_path=db_path,
         )
     if name == "send_email":
+        to_addr = str(arguments.get("to", "")).strip()
+        if not to_addr:
+            return {"ok": False, "error": "Recipient email 'to' is required"}
         return send_email(
-            to=str(arguments.get("to", "")),
+            to=to_addr,
             subject=str(arguments.get("subject", "Acme Support Notification")),
             body=str(arguments.get("body", "")),
             db_path=db_path,

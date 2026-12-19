@@ -1,25 +1,333 @@
 """Async LLM Request Forwarder supporting Gemini API, OpenAI-compatible APIs,
 and a realistic built-in Mock LLM engine for zero-key local demonstrations.
+
+Upstream calls (Gemini / OpenAI-compatible):
+- Connection pooling: forwarders share one pooled ``httpx.AsyncClient`` per
+  event loop and timeout, created lazily on the first upstream call. Code that
+  builds a new ``LLMForwarder`` per request (as the demo agent does) therefore
+  reuses the same connections instead of leaving one open socket behind per
+  request. ``await forwarder.aclose()`` (or ``async with LLMForwarder(...)``)
+  releases the forwarder's share; the pool is closed when its last user
+  releases it. A caller-supplied client (``client=``) is used as-is and never
+  closed by the forwarder.
+- Timeout: ``Settings.llm_timeout`` seconds per request phase
+  (connect / read / write / pool).
+- Retries: up to ``Settings.max_retries`` extra attempts, only for transient
+  failures: HTTP 408, 429 and 5xx, connection failures, and connect or pool
+  timeouts. Read and write timeouts are not retried, so slow upstreams cannot
+  multiply the wait. Backoff is exponential and deterministic (0.5s, 1s, 2s,
+  4s, 8s, then 8s max). A valid ``Retry-After`` of up to 20s is honoured; a
+  longer one fails fast. Chat completions have no server-side side effects
+  (the agent, not the LLM, executes tool calls), so retrying them is safe.
+- Errors: failures raise ``LLMForwarderError`` subclasses (all
+  ``RuntimeError``). Their messages contain only the provider, error kind, HTTP
+  status and a sanitized upstream error code: never API keys, request
+  headers, prompts or upstream response bodies. Logs carry the same metadata
+  only.
+
+The mock provider never performs network I/O.
 """
 
 from __future__ import annotations
 
+import asyncio
+import email.utils
 import json
+import logging
+import math
 import re
 import time
 import uuid
-from typing import Any
+import weakref
+from typing import Any, Awaitable, Callable
+from urllib.parse import quote
 
 import httpx
+from pydantic import SecretStr
 
 from backend.config import Settings, get_settings
+
+logger = logging.getLogger("sentinelgate.forwarder")
+
+BACKOFF_BASE_SECONDS = 0.5
+BACKOFF_MAX_SECONDS = 8.0
+# A server-requested Retry-After longer than this is not waited for.
+MAX_RETRY_AFTER_SECONDS = 20.0
+
+POOL_LIMITS = httpx.Limits(
+    max_connections=100, max_keepalive_connections=20, keepalive_expiry=30.0
+)
+
+_SAFE_CODE_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,64}$")
+
+_GEMINI_FINISH_REASONS = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    "SAFETY": "content_filter",
+    "RECITATION": "content_filter",
+    "BLOCKLIST": "content_filter",
+    "PROHIBITED_CONTENT": "content_filter",
+    "SPII": "content_filter",
+}
+
+
+# ------------------------------------------------------------------------------
+# Normalized errors
+# ------------------------------------------------------------------------------
+
+
+class LLMForwarderError(RuntimeError):
+    """Base class for upstream LLM failures. Messages are safe to show clients."""
+
+    kind = "upstream_error"
+
+    def __init__(
+        self,
+        *,
+        provider: str,
+        status_code: int | None = None,
+        upstream_code: str | None = None,
+        attempts: int = 1,
+        retry_after: float | None = None,
+        detail: str | None = None,
+    ) -> None:
+        self.provider = provider
+        self.status_code = status_code
+        self.upstream_code = upstream_code
+        self.attempts = attempts
+        self.retry_after = retry_after
+        message = f"{provider} {self.kind.replace('_', ' ')} error"
+        if status_code is not None:
+            message += f" (HTTP {status_code})"
+        if upstream_code:
+            message += f" [{upstream_code}]"
+        if detail:
+            message += f": {detail}"
+        message += f" after {attempts} attempt(s)"
+        super().__init__(message)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "kind": self.kind,
+            "provider": self.provider,
+            "status_code": self.status_code,
+            "upstream_code": self.upstream_code,
+            "attempts": self.attempts,
+            "retry_after": self.retry_after,
+        }
+
+
+class LLMTimeoutError(LLMForwarderError):
+    kind = "timeout"
+
+
+class LLMConnectionError(LLMForwarderError):
+    kind = "connection"
+
+
+class LLMAuthenticationError(LLMForwarderError):
+    kind = "authentication"
+
+
+class LLMRateLimitError(LLMForwarderError):
+    kind = "rate_limit"
+
+
+class LLMUpstreamServerError(LLMForwarderError):
+    kind = "upstream_server"
+
+
+class LLMInvalidRequestError(LLMForwarderError):
+    kind = "invalid_request"
+
+
+class LLMInvalidResponseError(LLMForwarderError):
+    kind = "invalid_response"
+
+
+# ------------------------------------------------------------------------------
+# Helpers
+# ------------------------------------------------------------------------------
+
+
+def _secret_value(value: SecretStr | str | None) -> str:
+    """Return the plain key for use in an outgoing request header only."""
+    if isinstance(value, SecretStr):
+        return value.get_secret_value().strip()
+    return (value or "").strip()
+
+
+def compute_backoff(retry_number: int) -> float:
+    """Delay before retry ``retry_number`` (1-based): 0.5, 1, 2, 4, 8, 8, ..."""
+    exponent = max(0, retry_number - 1)
+    return min(BACKOFF_MAX_SECONDS, BACKOFF_BASE_SECONDS * (2**exponent))
+
+
+def parse_retry_after(value: str | None, *, now: float | None = None) -> float | None:
+    """Parse a Retry-After header (delta-seconds or HTTP-date) into seconds.
+
+    Returns None for a missing or invalid value; a date in the past gives 0.
+    """
+    if value is None:
+        return None
+    raw = value.strip()
+    if not raw:
+        return None
+    try:
+        seconds = float(raw)
+    except ValueError:
+        try:
+            when = email.utils.parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if when is None:
+            return None
+        seconds = max(0.0, when.timestamp() - (time.time() if now is None else now))
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return seconds
+
+
+def _error_class_for_status(status: int) -> type[LLMForwarderError]:
+    if status in (401, 403):
+        return LLMAuthenticationError
+    if status == 429:
+        return LLMRateLimitError
+    if status == 408:
+        return LLMTimeoutError
+    if status >= 500:
+        return LLMUpstreamServerError
+    if 300 <= status < 400:
+        return LLMInvalidResponseError
+    return LLMInvalidRequestError
+
+
+def _is_retryable_status(status: int) -> bool:
+    return status in (408, 429) or status >= 500
+
+
+def _safe_upstream_code(response: httpx.Response) -> str | None:
+    """Extract a short machine-readable error code from an error body, if any.
+
+    Only identifier-like values are kept (e.g. ``PERMISSION_DENIED``,
+    ``invalid_api_key``); free-text messages are never surfaced.
+    """
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    error = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(error, dict):
+        return None
+    for key in ("status", "code", "type"):
+        value = error.get(key)
+        if isinstance(value, str) and _SAFE_CODE_RE.match(value):
+            return value
+    return None
+
+
+SleepFn = Callable[[float], Awaitable[Any]]
+
+
+class _PooledClient:
+    __slots__ = ("client", "users")
+
+    def __init__(self, client: httpx.AsyncClient) -> None:
+        self.client = client
+        self.users = 0
+
+
+# event loop -> timeout seconds -> shared pool. Entries vanish with their loop.
+_SHARED_POOLS: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[float, _PooledClient]]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _acquire_shared_client(loop: asyncio.AbstractEventLoop, timeout: float) -> httpx.AsyncClient:
+    pools = _SHARED_POOLS.setdefault(loop, {})
+    entry = pools.get(timeout)
+    if entry is None or entry.client.is_closed:
+        entry = _PooledClient(httpx.AsyncClient(timeout=httpx.Timeout(timeout), limits=POOL_LIMITS))
+        pools[timeout] = entry
+    entry.users += 1
+    return entry.client
+
+
+async def _release_shared_client(
+    loop: asyncio.AbstractEventLoop, timeout: float, client: httpx.AsyncClient
+) -> None:
+    entry = _SHARED_POOLS.get(loop, {}).get(timeout)
+    if entry is None or entry.client is not client:
+        return  # already replaced or closed
+    entry.users -= 1
+    if entry.users <= 0:
+        del _SHARED_POOLS[loop][timeout]
+        if not client.is_closed:
+            await client.aclose()
+
+
+# ------------------------------------------------------------------------------
+# Forwarder
+# ------------------------------------------------------------------------------
 
 
 class LLMForwarder:
     """Forwards sanitized chat/tool requests to Gemini, OpenAI, or Demo Mock LLM."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        *,
+        client: httpx.AsyncClient | None = None,
+        sleep: SleepFn | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
+        self._client: httpx.AsyncClient | None = client
+        self._owns_client = client is None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._client_timeout: float = float(self.settings.llm_timeout)
+        self._sleep: SleepFn = sleep or asyncio.sleep
+
+    # -- client lifecycle -------------------------------------------------------
+
+    @property
+    def _timeout(self) -> httpx.Timeout:
+        return httpx.Timeout(self.settings.llm_timeout)
+
+    def _get_client(self) -> httpx.AsyncClient:
+        if not self._owns_client:
+            assert self._client is not None
+            return self._client
+        loop = asyncio.get_running_loop()
+        if (
+            self._client is None
+            or self._client.is_closed
+            or self._client_loop is not loop
+        ):
+            # A client bound to a previous (finished) loop cannot be reused or
+            # closed from here; it is dropped and the current loop's pool is used.
+            self._client_timeout = float(self.settings.llm_timeout)
+            self._client = _acquire_shared_client(loop, self._client_timeout)
+            self._client_loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        """Release this forwarder's share of the pooled client (no-op for an
+        injected client). The pool closes when its last user releases it."""
+        if not self._owns_client or self._client is None:
+            return
+        client, loop = self._client, self._client_loop
+        self._client, self._client_loop = None, None
+        if loop is not None and loop is asyncio.get_running_loop():
+            await _release_shared_client(loop, self._client_timeout, client)
+
+    async def __aenter__(self) -> "LLMForwarder":
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        await self.aclose()
+
+    # -- public API -------------------------------------------------------------
 
     async def forward_chat(
         self,
@@ -33,7 +341,7 @@ class LLMForwarder:
         """Forward a normalized OpenAI-style chat payload to the configured provider."""
         provider = (provider_override or self.settings.resolved_provider).lower()
 
-        if provider == "gemini" and self.settings.gemini_api_key:
+        if provider == "gemini" and _secret_value(self.settings.gemini_api_key):
             return await self._forward_gemini(
                 messages=messages,
                 tools=tools,
@@ -41,7 +349,7 @@ class LLMForwarder:
                 temperature=temperature,
             )
 
-        if provider == "openai" and self.settings.openai_api_key:
+        if provider == "openai" and _secret_value(self.settings.openai_api_key):
             return await self._forward_openai(
                 messages=messages,
                 tools=tools,
@@ -55,6 +363,116 @@ class LLMForwarder:
             model=model or "sentinelgate-demo-llm",
         )
 
+    # -- transport with retries -------------------------------------------------
+
+    async def _post_json(
+        self,
+        *,
+        provider: str,
+        model: str,
+        url: str,
+        headers: dict[str, str],
+        payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        """POST JSON with timeout, transient-failure retries and normalized errors."""
+        max_attempts = self.settings.max_retries + 1
+
+        for attempt in range(1, max_attempts + 1):
+            started = time.perf_counter()
+            cause: BaseException | None = None
+            retryable = False
+            try:
+                response = await self._get_client().post(
+                    url, headers=headers, json=payload, timeout=self._timeout
+                )
+            except httpx.TimeoutException as exc:
+                cause = exc
+                # Nothing reached the server on connect/pool timeouts.
+                retryable = isinstance(exc, (httpx.ConnectTimeout, httpx.PoolTimeout))
+                error: LLMForwarderError = LLMTimeoutError(
+                    provider=provider, attempts=attempt, detail=type(exc).__name__
+                )
+            except (httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+                cause = exc
+                retryable = True
+                error = LLMConnectionError(
+                    provider=provider, attempts=attempt, detail=type(exc).__name__
+                )
+            except httpx.TransportError as exc:
+                # Proxy / unsupported-protocol / local protocol errors: permanent.
+                cause = exc
+                error = LLMConnectionError(
+                    provider=provider, attempts=attempt, detail=type(exc).__name__
+                )
+            else:
+                status = response.status_code
+                latency_ms = (time.perf_counter() - started) * 1000.0
+                if 200 <= status < 300:
+                    try:
+                        data = response.json()
+                    except ValueError:
+                        data = None
+                    if not isinstance(data, dict):
+                        logger.warning(
+                            "LLM upstream returned a non-JSON-object body | provider=%s model=%s status=%s",
+                            provider, model, status,
+                        )
+                        raise LLMInvalidResponseError(
+                            provider=provider,
+                            status_code=status,
+                            attempts=attempt,
+                            detail="response body is not a JSON object",
+                        )
+                    logger.debug(
+                        "LLM upstream ok | provider=%s model=%s status=%s attempt=%d latency_ms=%.1f",
+                        provider, model, status, attempt, latency_ms,
+                    )
+                    return data
+
+                retryable = _is_retryable_status(status)
+                error_cls = _error_class_for_status(status)
+                error = error_cls(
+                    provider=provider,
+                    status_code=status,
+                    upstream_code=_safe_upstream_code(response),
+                    attempts=attempt,
+                    retry_after=parse_retry_after(response.headers.get("Retry-After")),
+                    detail="unexpected redirect" if 300 <= status < 400 else None,
+                )
+
+            if not retryable or attempt >= max_attempts:
+                self._log_failure(error, model)
+                raise error from cause
+
+            delay = compute_backoff(attempt)
+            if error.retry_after is not None:
+                if error.retry_after > MAX_RETRY_AFTER_SECONDS:
+                    logger.warning(
+                        "LLM upstream asked to wait %.1fs (limit %.1fs); not retrying | provider=%s model=%s",
+                        error.retry_after, MAX_RETRY_AFTER_SECONDS, provider, model,
+                    )
+                    self._log_failure(error, model)
+                    raise error from cause
+                delay = max(delay, error.retry_after)
+
+            logger.warning(
+                "LLM upstream transient failure; retrying | provider=%s model=%s kind=%s status=%s attempt=%d/%d delay_s=%.2f",
+                provider, model, error.kind, error.status_code, attempt, max_attempts, delay,
+            )
+            await self._sleep(delay)
+
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    @staticmethod
+    def _log_failure(error: LLMForwarderError, model: str) -> None:
+        logger.warning(
+            "LLM upstream request failed | provider=%s model=%s kind=%s status=%s code=%s attempts=%d",
+            error.provider, model, error.kind, error.status_code,
+            error.upstream_code, error.attempts,
+        )
+
+    # -- providers --------------------------------------------------------------
+
     async def _forward_openai(
         self,
         *,
@@ -65,7 +483,7 @@ class LLMForwarder:
     ) -> dict[str, Any]:
         url = f"{self.settings.openai_base_url.rstrip('/')}/chat/completions"
         headers = {
-            "Authorization": f"Bearer {self.settings.openai_api_key}",
+            "Authorization": f"Bearer {_secret_value(self.settings.openai_api_key)}",
             "Content-Type": "application/json",
         }
         payload: dict[str, Any] = {
@@ -76,12 +494,11 @@ class LLMForwarder:
         if tools:
             payload["tools"] = tools
 
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(url, headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
-            data.setdefault("_provider", "openai")
-            return data
+        data = await self._post_json(
+            provider="openai", model=model, url=url, headers=headers, payload=payload
+        )
+        data.setdefault("_provider", "openai")
+        return data
 
     async def _forward_gemini(
         self,
@@ -93,11 +510,10 @@ class LLMForwarder:
     ) -> dict[str, Any]:
         """Translate OpenAI-style messages/tools to Gemini REST generateContent and normalize back."""
         gemini_model = model if "gemini" in model.lower() else self.settings.gemini_model
-        api_key = self.settings.gemini_api_key.strip()
-        url = (
-            f"https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{gemini_model}:generateContent"
-        )
+        base_url = self.settings.gemini_base_url.rstrip("/")
+        # Percent-encode the (client-controllable) model so it cannot alter the
+        # URL path or add a query string.
+        url = f"{base_url}/models/{quote(gemini_model, safe='-._~')}:generateContent"
         system_parts: list[dict[str, str]] = []
         contents: list[dict[str, Any]] = []
 
@@ -113,9 +529,16 @@ class LLMForwarder:
                 for tc in msg.get("tool_calls") or []:
                     fn = tc.get("function", {})
                     raw_args = fn.get("arguments", "{}")
-                    parsed_args = (
-                        json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                    )
+                    try:
+                        parsed_args = (
+                            json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                        )
+                    except json.JSONDecodeError:
+                        raise LLMInvalidRequestError(
+                            provider="gemini",
+                            attempts=0,
+                            detail="assistant tool_call arguments are not valid JSON",
+                        ) from None
                     parts.append(
                         {
                             "functionCall": {
@@ -160,23 +583,24 @@ class LLMForwarder:
                 )
             body["tools"] = [{"functionDeclarations": declarations}]
 
-        async with httpx.AsyncClient(timeout=45.0) as client:
-            resp = await client.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=body,
-            )
-            if resp.status_code >= 400:
-                raise RuntimeError(
-                    f"Gemini API error {resp.status_code}: {resp.text[:300]}"
-                )
-            raw = resp.json()
+        raw = await self._post_json(
+            provider="gemini",
+            model=gemini_model,
+            url=url,
+            headers={
+                "x-goog-api-key": _secret_value(self.settings.gemini_api_key),
+                "Content-Type": "application/json",
+            },
+            payload=body,
+        )
 
         # Normalize Gemini response to OpenAI-compatible ChatCompletion shape
         text_chunks: list[str] = []
         tool_calls: list[dict[str, Any]] = []
         candidates = raw.get("candidates") or []
+        candidate_finish: str | None = None
         if candidates:
+            candidate_finish = candidates[0].get("finishReason")
             parts = candidates[0].get("content", {}).get("parts", [])
             for part in parts:
                 if "text" in part:
@@ -201,6 +625,14 @@ class LLMForwarder:
         if tool_calls:
             message_obj["tool_calls"] = tool_calls
 
+        if tool_calls:
+            finish_reason = "tool_calls"
+        elif not candidates and (raw.get("promptFeedback") or {}).get("blockReason"):
+            # Gemini refused the prompt itself and returned no candidates.
+            finish_reason = "content_filter"
+        else:
+            finish_reason = _GEMINI_FINISH_REASONS.get(str(candidate_finish or "STOP"), "stop")
+
         return {
             "id": f"chatcmpl-gemini-{uuid.uuid4().hex[:10]}",
             "object": "chat.completion",
@@ -211,7 +643,7 @@ class LLMForwarder:
                 {
                     "index": 0,
                     "message": message_obj,
-                    "finish_reason": "tool_calls" if tool_calls else "stop",
+                    "finish_reason": finish_reason,
                 }
             ],
         }
