@@ -1,15 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Ban,
-  CheckCircle2,
   Clock,
-  Flame,
   History,
   RefreshCw,
   Save,
-  ShieldAlert,
-  ShieldCheck,
-  Sliders,
   Unlock,
   Zap,
 } from 'lucide-react';
@@ -48,7 +43,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
   const [manualId, setManualId] = useState('');
   const [manualType, setManualType] = useState('session_id');
   const [manualReason, setManualReason] = useState(
-    'Suspicious repeat probing detected by SOC'
+    'Manual security enforcement from control plane'
   );
   const [manualDuration, setManualDuration] = useState('900');
 
@@ -88,10 +83,10 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
       const res = await firewallApi.updateRateLimitConfig(cfg);
       setThresholds(res.config);
       setDraftConfig(res.config);
-      setNotice('Live rate-limit & auto-ban thresholds updated immediately!');
+      setNotice('Updated rate-limiting and auto-ban thresholds live.');
       await fetchSessions();
     } catch (err) {
-      setError(`Could not update rate-limit config: ${err.message}`);
+      setError(`Update failed: ${err.message}`);
     } finally {
       setSavingConfig(false);
     }
@@ -102,7 +97,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
       setBusyId(identifier);
       setNotice('');
       await firewallApi.unbanSession(identifier);
-      setNotice(`Unbanned '${identifier}' and reset its sliding risk window.`);
+      setNotice(`Unbanned '${identifier}' and reset sliding risk window.`);
       await fetchSessions();
       onStatusChange?.();
     } catch (err) {
@@ -119,7 +114,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
       await firewallApi.banSession({
         identifier,
         identifierType,
-        reason: 'Manually banned from SOC Sessions Manager',
+        reason: 'Manually banned from Access & Bans control plane',
         durationSeconds: thresholds.auto_ban_duration_seconds ?? 900,
       });
       setNotice(`Banned '${identifier}'.`);
@@ -141,7 +136,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
       await firewallApi.banSession({
         identifier: manualId.trim(),
         identifierType: manualType,
-        reason: manualReason.trim() || 'Manual security ban',
+        reason: manualReason.trim() || 'Manual ban',
         durationSeconds: Number(manualDuration),
       });
       setNotice(`Banned '${manualId.trim()}'.`);
@@ -159,45 +154,36 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
 
   return (
     <div className="space-y-6">
-      {/* Header Explainer */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
         <div>
-          <h2 className="text-base font-bold text-slate-900">
-            Auto-Ban &amp; Live Rate Limiting Controls
+          <h2 className="text-xl font-semibold tracking-tight text-white">
+            Access Control &amp; Auto-Ban Engine
           </h2>
-          <p className="mt-1 text-xs text-slate-600">
-            SentinelGate watches every user session. If someone sends{' '}
-            <strong className="text-rose-600">
-              {thresholds.auto_ban_max_violations} blocked attacks
-            </strong>{' '}
-            (or{' '}
-            <strong className="text-amber-700">
-              {thresholds.auto_ban_cumulative_risk} cumulative risk
-            </strong>
-            ) within {Math.round(thresholds.risk_window_seconds / 60)} min, or exceeds{' '}
-            <strong className="text-indigo-700">
-              {thresholds.max_requests_per_window} messages/{thresholds.rate_window_seconds}s
-            </strong>
-            , they are automatically locked out (HTTP 403 / 429). Click any session to open its Forensic Risk Timeline.
+          <p className="mt-0.5 text-sm text-slate-400">
+            Sliding-window rate limiter ({thresholds.max_requests_per_window} req/{thresholds.rate_window_seconds}s) and cumulative risk auto-ban ({thresholds.auto_ban_max_violations} strikes or {thresholds.auto_ban_cumulative_risk} risk).
           </p>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           <span
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 font-mono text-xs font-bold ring-1 ${
+            className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-xs font-medium tabular-nums ${
               activeCount > 0
-                ? 'bg-rose-50 text-rose-700 ring-rose-200'
-                : 'bg-emerald-50 text-emerald-700 ring-emerald-200'
+                ? 'border-rose-400/40 bg-rose-500/15 text-rose-200'
+                : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
             }`}
           >
-            <Ban className="h-3.5 w-3.5" />
+            <span
+              className={`h-1.5 w-1.5 rounded-full ${
+                activeCount > 0 ? 'bg-rose-400 shadow-[0_0_8px_#fb7185]' : 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+              }`}
+            />
             {activeCount} Active Ban{activeCount === 1 ? '' : 's'}
           </span>
           <button
             type="button"
             onClick={fetchSessions}
             disabled={loading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/10"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
             Refresh
@@ -206,28 +192,28 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-200">
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-700">
+        <div className="rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-200">
           {notice}
         </div>
       )}
 
-      {/* Live Guardrail Tuning */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {/* Runtime Guardrail Thresholds */}
+      <div className="glass-panel rounded-2xl p-5">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Sliders className="h-4 w-4 text-indigo-600" />
-              Live Guardrail Tuning (No Restart Required)
+            <h3 className="text-sm font-semibold text-white">
+              Runtime Rate-Limit &amp; Auto-Ban Thresholds
             </h3>
-            <p className="text-xs text-slate-500">
-              Adjust rate-limit &amp; auto-ban thresholds on the fly—persisted automatically to SQLite.
+            <p className="text-xs text-slate-400">
+              Applied immediately via <code className="font-mono text-cyan-300">PUT /api/security/rate-limit-config</code> and persisted to SQLite.
             </p>
           </div>
+
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -240,9 +226,10 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                   auto_ban_max_violations: 2,
                 })
               }
-              className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-100"
+              className="inline-flex items-center gap-1 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/25"
             >
-              <Zap className="h-3.5 w-3.5" /> Fast Demo (3 req/min, 2 strikes)
+              <Zap className="h-3.5 w-3.5" />
+              Strict Test (3 req/min, 2 strikes)
             </button>
             <button
               type="button"
@@ -257,7 +244,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                   auto_ban_duration_seconds: 900,
                 })
               }
-              className="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900"
+              className="rounded-xl border border-white/10 bg-white/5 px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/10"
             >
               Reset Defaults
             </button>
@@ -265,19 +252,23 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
               type="button"
               disabled={savingConfig}
               onClick={() => handleSaveRateConfig()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-indigo-500 disabled:opacity-50"
+              className="btn-apple-glow inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50"
             >
               <Save className="h-3.5 w-3.5" />
-              {savingConfig ? 'Saving...' : 'Save Settings'}
+              {savingConfig ? 'Saving...' : 'Save Thresholds'}
             </button>
           </div>
         </div>
 
         <div className="grid grid-cols-1 gap-4 text-xs sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="mb-1.5 flex justify-between">
-              <label htmlFor="rl-max-req" className="font-medium text-slate-700">Rate Limit (req/min)</label>
-              <span className="font-mono font-bold text-indigo-700">{cfg.max_requests_per_window}</span>
+          <div className="glass-tile rounded-xl p-3.5">
+            <div className="mb-2 flex justify-between">
+              <label htmlFor="rl-max-req" className="font-medium text-slate-300">
+                Rate Limit (req/min)
+              </label>
+              <span className="font-mono font-semibold text-cyan-300 tabular-nums">
+                {cfg.max_requests_per_window}
+              </span>
             </div>
             <input
               id="rl-max-req"
@@ -288,14 +279,18 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
               onChange={(e) =>
                 setDraftConfig({ ...cfg, max_requests_per_window: Number(e.target.value) })
               }
-              className="w-full accent-indigo-600"
+              className="w-full accent-cyan-400"
             />
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="mb-1.5 flex justify-between">
-              <label htmlFor="rl-strikes" className="font-medium text-slate-700">Strikes to Auto-Ban</label>
-              <span className="font-mono font-bold text-rose-600">{cfg.auto_ban_max_violations}</span>
+          <div className="glass-tile rounded-xl p-3.5">
+            <div className="mb-2 flex justify-between">
+              <label htmlFor="rl-strikes" className="font-medium text-slate-300">
+                Max Violations
+              </label>
+              <span className="font-mono font-semibold text-rose-300 tabular-nums">
+                {cfg.auto_ban_max_violations}
+              </span>
             </div>
             <input
               id="rl-strikes"
@@ -306,14 +301,16 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
               onChange={(e) =>
                 setDraftConfig({ ...cfg, auto_ban_max_violations: Number(e.target.value) })
               }
-              className="w-full accent-rose-600"
+              className="w-full accent-rose-400"
             />
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="mb-1.5 flex justify-between">
-              <label htmlFor="rl-risk" className="font-medium text-slate-700">Cumulative Risk Cap</label>
-              <span className="font-mono font-bold text-amber-700">
+          <div className="glass-tile rounded-xl p-3.5">
+            <div className="mb-2 flex justify-between">
+              <label htmlFor="rl-risk" className="font-medium text-slate-300">
+                Cumulative Risk Cap
+              </label>
+              <span className="font-mono font-semibold text-amber-300 tabular-nums">
                 {Number(cfg.auto_ban_cumulative_risk).toFixed(1)}
               </span>
             </div>
@@ -327,14 +324,16 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
               onChange={(e) =>
                 setDraftConfig({ ...cfg, auto_ban_cumulative_risk: Number(e.target.value) })
               }
-              className="w-full accent-amber-600"
+              className="w-full accent-amber-400"
             />
           </div>
 
-          <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-            <div className="mb-1.5 flex justify-between">
-              <label htmlFor="rl-duration" className="font-medium text-slate-700">Auto-Ban Duration</label>
-              <span className="font-mono font-bold text-slate-800">
+          <div className="glass-tile rounded-xl p-3.5">
+            <div className="mb-2 flex justify-between">
+              <label htmlFor="rl-duration" className="font-medium text-slate-300">
+                Ban TTL
+              </label>
+              <span className="font-mono font-semibold text-violet-300 tabular-nums">
                 {cfg.auto_ban_duration_seconds === 0
                   ? 'Permanent'
                   : `${Math.round(cfg.auto_ban_duration_seconds / 60)}m`}
@@ -349,7 +348,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                   auto_ban_duration_seconds: Number(e.target.value),
                 })
               }
-              className="w-full rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-800 focus:border-indigo-500 focus:outline-none"
+              className="glass-input w-full rounded-lg px-2 py-1 text-slate-100 focus:outline-none"
             >
               <option value={60}>1 minute</option>
               <option value={300}>5 minutes</option>
@@ -361,44 +360,41 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
         </div>
       </div>
 
-      {/* Live Sliding-Window Session Risk Tracker */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+      {/* Active Session Risk Windows */}
+      <div className="glass-panel rounded-2xl p-5">
         <div className="mb-4 flex items-center justify-between">
           <div>
-            <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-              <Flame className="h-4 w-4 text-amber-600" />
-              Live Session Risk &amp; Velocity Monitor
+            <h3 className="text-sm font-semibold text-white">
+              Active Session Risk Windows
             </h3>
-            <p className="text-xs text-slate-500">
-              Click <strong>Timeline</strong> on any user session to view their full cumulative risk chart &amp; logs.
+            <p className="text-xs text-slate-400">
+              Click any session identifier to open its forensic risk escalation timeline.
             </p>
           </div>
-          <span className="font-mono text-xs text-slate-500">
-            {liveRisks.length} active window(s)
+          <span className="font-mono text-xs text-slate-400 tabular-nums">
+            {liveRisks.length} active
           </span>
         </div>
 
         {liveRisks.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50 p-8 text-center text-xs text-slate-500">
-            No active session risk windows yet. Send messages in the Live Demo to watch risk accumulate here.
+          <div className="rounded-xl border border-dashed border-white/10 bg-black/20 p-8 text-center text-xs text-slate-500">
+            No active session windows yet. Send requests in the Playground to monitor real-time velocity and risk.
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {liveRisks.map((entry) => {
               const barColor = entry.is_banned
-                ? 'bg-rose-600'
+                ? 'bg-gradient-to-r from-rose-500 to-pink-500'
                 : entry.ban_progress_pct >= 66
-                ? 'bg-orange-500'
-                : entry.ban_progress_pct >= 33
-                ? 'bg-amber-500'
-                : 'bg-emerald-500';
+                ? 'bg-gradient-to-r from-amber-400 to-orange-500'
+                : 'bg-gradient-to-r from-cyan-400 to-violet-500';
               return (
                 <div
                   key={entry.identifier}
                   className={`rounded-xl border p-4 transition ${
                     entry.is_banned
-                      ? 'border-rose-200 bg-rose-50/50'
-                      : 'border-slate-200 bg-slate-50/60 hover:border-indigo-200'
+                      ? 'border-rose-500/40 bg-rose-500/10'
+                      : 'glass-tile'
                   }`}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -407,27 +403,27 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                         <button
                           type="button"
                           onClick={() => setSelectedSessionId(entry.identifier)}
-                          className="font-mono text-sm font-bold text-indigo-700 hover:underline"
+                          className="font-mono text-xs font-semibold text-cyan-300 hover:underline"
                         >
                           {entry.identifier}
                         </button>
-                        <span className="rounded bg-slate-200/80 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+                        <span className="rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
                           {entry.identifier_type}
                         </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap gap-3 font-mono text-[11px] text-slate-600">
+                      <div className="mt-1.5 flex flex-wrap gap-3 font-mono text-[11px] text-slate-400 tabular-nums">
                         <span>
-                          Rate: {entry.requests_in_window}/{entry.max_requests}
+                          req {entry.requests_in_window}/{entry.max_requests}
                         </span>
                         <span>
-                          Strikes:{' '}
-                          <strong className="text-rose-600">
+                          strikes{' '}
+                          <strong className="text-rose-300">
                             {entry.violation_count}/{entry.auto_ban_violation_threshold}
                           </strong>
                         </span>
                         <span>
-                          Risk:{' '}
-                          <strong className="text-amber-700">
+                          risk{' '}
+                          <strong className="text-amber-300">
                             {entry.cumulative_risk.toFixed(2)}/{entry.auto_ban_risk_threshold}
                           </strong>
                         </span>
@@ -438,18 +434,18 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                       <button
                         type="button"
                         onClick={() => setSelectedSessionId(entry.identifier)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                        className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10"
                       >
-                        <History className="h-3 w-3" /> Timeline
+                        <History className="h-3 w-3 text-cyan-300" /> Timeline
                       </button>
                       {entry.is_banned ? (
                         <button
                           type="button"
                           disabled={busyId === entry.identifier}
                           onClick={() => handleUnban(entry.identifier)}
-                          className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                          className="btn-emerald-glow inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
                         >
-                          <Unlock className="h-3.5 w-3.5" /> Unban
+                          <Unlock className="h-3 w-3" /> Unban
                         </button>
                       ) : (
                         <button
@@ -458,24 +454,24 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                           onClick={() =>
                             handleQuickBan(entry.identifier, entry.identifier_type)
                           }
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-xs font-semibold text-rose-700 hover:bg-rose-100 disabled:opacity-50"
+                          className="inline-flex items-center gap-1 rounded-lg border border-rose-400/35 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25 disabled:opacity-50"
                         >
-                          <Ban className="h-3.5 w-3.5" /> Ban
+                          <Ban className="h-3 w-3" /> Ban
                         </button>
                       )}
                     </div>
                   </div>
 
                   <div className="mt-3">
-                    <div className="mb-1 flex justify-between font-mono text-[10px] text-slate-500">
-                      <span>Auto-Ban Proximity</span>
-                      <span>
+                    <div className="mb-1 flex justify-between font-mono text-[10px] text-slate-400 tabular-nums">
+                      <span>Auto-ban threshold</span>
+                      <span className={entry.is_banned ? 'font-semibold text-rose-300' : ''}>
                         {entry.is_banned
                           ? `BANNED (${formatDuration(entry.remaining_ban_seconds)})`
                           : `${entry.ban_progress_pct}%`}
                       </span>
                     </div>
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
                       <div
                         className={`h-full transition-all ${barColor}`}
                         style={{ width: `${Math.min(100, entry.ban_progress_pct)}%` }}
@@ -489,92 +485,94 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
         )}
       </div>
 
-      {/* Banned Sessions Ledger + Manual Ban Form */}
+      {/* Banned Sessions Ledger + Manual Ban */}
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-8">
-          <h3 id="banned-sessions-heading" className="mb-1 flex items-center gap-2 text-sm font-bold text-slate-900">
-            <ShieldAlert className="h-4 w-4 text-rose-600" />
-            Banned Sessions &amp; IPs Ledger
-          </h3>
-          <p className="mb-4 text-xs text-slate-500">
-            Persisted in `banned_sessions` — active bans return HTTP 403 Forbidden until expiry or admin unban.
-          </p>
+        <div className="glass-panel rounded-2xl lg:col-span-8">
+          <div className="border-b border-white/10 px-5 py-4">
+            <h3 id="banned-sessions-heading" className="text-sm font-semibold text-white">
+              Banned Sessions Ledger
+            </h3>
+            <p className="text-xs text-slate-400">
+              Persisted in <code className="font-mono text-cyan-300">banned_sessions</code> · Active records return HTTP 403 Forbidden.
+            </p>
+          </div>
 
           <div
             tabIndex={0}
             role="region"
             aria-labelledby="banned-sessions-heading"
-            className="table-wrapper border border-slate-200"
+            className="table-wrapper"
           >
             <table className="w-full border-separate border-spacing-0 text-left text-xs">
               <caption className="sr-only">
-                Banned sessions and IP addresses persisted in SentinelGate database
+                Persisted banned sessions and IP addresses
               </caption>
-              <thead className="sticky top-0 bg-slate-50 text-[11px] tracking-wider text-slate-500 uppercase">
+              <thead className="sticky top-0 bg-[#0d111e]/95 text-[11px] font-medium tracking-wider text-slate-400 uppercase backdrop-blur-md">
                 <tr>
-                  <th scope="col" className="border-b border-slate-200 px-3.5 py-2.5">User / IP</th>
-                  <th scope="col" className="border-b border-slate-200 px-3.5 py-2.5">Status</th>
-                  <th scope="col" className="border-b border-slate-200 px-3.5 py-2.5">Reason &amp; Risk</th>
-                  <th scope="col" className="border-b border-slate-200 px-3.5 py-2.5">TTL</th>
-                  <th scope="col" className="border-b border-slate-200 px-3.5 py-2.5 text-right">Actions</th>
+                  <th scope="col" className="border-b border-white/10 px-4 py-2.5">Identifier</th>
+                  <th scope="col" className="border-b border-white/10 px-3 py-2.5">Status</th>
+                  <th scope="col" className="border-b border-white/10 px-3 py-2.5">Reason</th>
+                  <th scope="col" className="border-b border-white/10 px-3 py-2.5">TTL</th>
+                  <th scope="col" className="border-b border-white/10 px-4 py-2.5 text-right">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 bg-white">
+              <tbody className="divide-y divide-white/[0.06]">
                 {banned.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
-                      No sessions have been banned yet. Trigger {thresholds.auto_ban_max_violations} attacks in Live Demo to see Auto-Ban in action.
+                    <td colSpan={5} className="px-4 py-10 text-center text-slate-500">
+                      No banned sessions recorded.
                     </td>
                   </tr>
                 ) : (
                   banned.map((row) => (
-                    <tr key={row.id} className="hover:bg-slate-50">
-                      <th scope="row" className="whitespace-nowrap px-3.5 py-3 font-mono font-semibold text-indigo-700">
+                    <tr key={row.id} className="hover:bg-white/[0.04]">
+                      <th scope="row" className="whitespace-nowrap px-4 py-3 font-mono font-medium text-cyan-300">
                         <button
                           type="button"
                           onClick={() => setSelectedSessionId(row.identifier)}
-                          className="text-left hover:underline"
+                          className="hover:underline"
                         >
                           {row.identifier}
                         </button>
-                        <div className="text-[10px] font-normal text-slate-400">
+                        <div className="text-[10px] font-normal text-slate-500">
                           {row.identifier_type}
                         </div>
                       </th>
-                      <td className="whitespace-nowrap px-3.5 py-3">
+                      <td className="whitespace-nowrap px-3 py-3">
                         {row.is_active ? (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-rose-50 px-2.5 py-0.5 text-[11px] font-bold text-rose-700 ring-1 ring-rose-200">
-                            <Ban className="h-3 w-3" /> ACTIVE
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-medium text-rose-200">
+                            <span className="h-1.5 w-1.5 rounded-full bg-rose-400 shadow-[0_0_6px_#fb7185]" />
+                            Active
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-medium text-slate-600">
-                            <CheckCircle2 className="h-3 w-3 text-emerald-600" />
-                            {row.unbanned_at ? 'UNBANNED' : 'EXPIRED'}
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-2.5 py-0.5 text-[11px] font-medium text-slate-400">
+                            <span className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+                            {row.unbanned_at ? 'Unbanned' : 'Expired'}
                           </span>
                         )}
                       </td>
-                      <td className="max-w-xs px-3.5 py-3">
-                        <div className="line-clamp-2 text-slate-800">{row.reason}</div>
-                        <div className="mt-0.5 font-mono text-[10px] text-slate-500">
+                      <td className="max-w-xs px-3 py-3">
+                        <div className="line-clamp-2 text-slate-200">{row.reason}</div>
+                        <div className="mt-0.5 font-mono text-[10px] text-slate-500 tabular-nums">
                           {row.violation_count} violations · risk {row.cumulative_risk.toFixed(2)}
                         </div>
                       </td>
-                      <td className="whitespace-nowrap px-3.5 py-3 font-mono text-slate-700">
+                      <td className="whitespace-nowrap px-3 py-3 font-mono text-[11px] text-amber-300 tabular-nums">
                         {row.is_active ? (
-                          <span className="inline-flex items-center gap-1 font-semibold text-amber-700">
+                          <span className="inline-flex items-center gap-1">
                             <Clock className="h-3 w-3" />
                             {formatDuration(row.remaining_seconds)}
                           </span>
                         ) : (
-                          <span className="text-slate-400">—</span>
+                          <span className="text-slate-500">—</span>
                         )}
                       </td>
-                      <td className="whitespace-nowrap px-3.5 py-3 text-right">
+                      <td className="whitespace-nowrap px-4 py-3 text-right">
                         <div className="inline-flex items-center gap-1.5">
                           <button
                             type="button"
                             onClick={() => setSelectedSessionId(row.identifier)}
-                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700"
+                            className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-200 hover:bg-white/10"
                           >
                             Timeline
                           </button>
@@ -583,7 +581,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                               type="button"
                               disabled={busyId === row.identifier}
                               onClick={() => handleUnban(row.identifier)}
-                              className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                              className="btn-emerald-glow inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-50"
                             >
                               <Unlock className="h-3 w-3" /> Unban
                             </button>
@@ -594,7 +592,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                               onClick={() =>
                                 handleQuickBan(row.identifier, row.identifier_type)
                               }
-                              className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-medium text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700"
+                              className="rounded-lg border border-white/10 bg-white/5 px-2 py-1 text-[11px] font-medium text-slate-300 hover:border-rose-400/35 hover:bg-rose-500/15 hover:text-rose-200"
                             >
                               Re-ban
                             </button>
@@ -609,20 +607,17 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
           </div>
         </div>
 
-        {/* Manual Ban Form */}
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm lg:col-span-4">
-          <h3 className="mb-1 flex items-center gap-2 text-sm font-bold text-slate-900">
-            <ShieldCheck className="h-4 w-4 text-indigo-600" />
-            Manual Ban Control
-          </h3>
-          <p className="mb-4 text-xs text-slate-500">
-            Immediately block a malicious session ID or client IP across all firewall routes.
+        {/* Manual Ban Panel */}
+        <div className="glass-panel rounded-2xl p-5 lg:col-span-4">
+          <h3 className="text-sm font-semibold text-white">Manual Ban Entry</h3>
+          <p className="mt-0.5 mb-4 text-xs text-slate-400">
+            Explicitly block a session ID or client IP across all proxy endpoints.
           </p>
 
           <form onSubmit={handleManualBanSubmit} className="space-y-3 text-xs">
             <div>
-              <label htmlFor="ban-id-input" className="mb-1 block font-medium text-slate-700">
-                Session ID or Client IP
+              <label htmlFor="ban-id-input" className="mb-1 block font-medium text-slate-300">
+                Identifier
               </label>
               <input
                 id="ban-id-input"
@@ -630,35 +625,35 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                 required
                 value={manualId}
                 onChange={(e) => setManualId(e.target.value)}
-                placeholder="e.g. demo-user-1 or 203.0.113.42"
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 font-mono text-slate-900 placeholder:text-slate-400 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                placeholder="dev-session-01 or 203.0.113.42"
+                className="glass-input w-full rounded-xl px-3 py-2 font-mono text-white placeholder:text-slate-500 focus:outline-none"
               />
             </div>
 
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label htmlFor="ban-type-select" className="mb-1 block font-medium text-slate-700">
-                  Identifier Type
+                <label htmlFor="ban-type-select" className="mb-1 block font-medium text-slate-300">
+                  Type
                 </label>
                 <select
                   id="ban-type-select"
                   value={manualType}
                   onChange={(e) => setManualType(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="glass-input w-full rounded-xl px-2.5 py-2 text-slate-100 focus:outline-none"
                 >
                   <option value="session_id">session_id</option>
                   <option value="ip">ip</option>
                 </select>
               </div>
               <div>
-                <label htmlFor="ban-duration-select" className="mb-1 block font-medium text-slate-700">
-                  Duration
+                <label htmlFor="ban-duration-select" className="mb-1 block font-medium text-slate-300">
+                  TTL
                 </label>
                 <select
                   id="ban-duration-select"
                   value={manualDuration}
                   onChange={(e) => setManualDuration(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-2 text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                  className="glass-input w-full rounded-xl px-2.5 py-2 text-slate-100 focus:outline-none"
                 >
                   <option value="300">5 minutes</option>
                   <option value="900">15 minutes</option>
@@ -669,7 +664,7 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
             </div>
 
             <div>
-              <label htmlFor="ban-reason-input" className="mb-1 block font-medium text-slate-700">
+              <label htmlFor="ban-reason-input" className="mb-1 block font-medium text-slate-300">
                 Reason
               </label>
               <textarea
@@ -677,17 +672,17 @@ export default function SessionsManager({ refreshToken = 0, onStatusChange }) {
                 rows={2}
                 value={manualReason}
                 onChange={(e) => setManualReason(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-slate-900 focus:border-indigo-500 focus:bg-white focus:outline-none"
+                className="glass-input w-full rounded-xl px-3 py-2 text-white focus:outline-none"
               />
             </div>
 
             <button
               type="submit"
               disabled={busyId === '__manual__' || !manualId.trim()}
-              className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-rose-600 px-4 py-2 font-bold text-white shadow-sm transition hover:bg-rose-500 disabled:opacity-50"
+              className="btn-rose-glow flex w-full items-center justify-center gap-1.5 rounded-xl px-4 py-2 font-semibold text-white transition disabled:opacity-50"
             >
               <Ban className="h-3.5 w-3.5" />
-              Enforce Ban (HTTP 403)
+              Enforce Ban (403)
             </button>
           </form>
         </div>

@@ -2,19 +2,23 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
   Ban,
-  BellRing,
+  Bell,
+  Check,
   CheckCircle2,
-  FileCode,
+  Copy,
+  FileCode2,
   FlaskConical,
-  PlayCircle,
+  Menu,
   RefreshCw,
   Save,
   Shield,
   ShieldAlert,
+  Terminal,
   X,
 } from 'lucide-react';
 
 import { agentApi, firewallApi } from './api';
+import AlertSettingsPanel from './components/AlertSettingsPanel';
 import Dashboard from './components/Dashboard';
 import DemoChat from './components/DemoChat';
 import SessionsManager from './components/SessionsManager';
@@ -23,48 +27,47 @@ function summarizeToolRules(cfg) {
   const bullets = [];
   if (!cfg.allowed) {
     bullets.push(
-      cfg.deny_reason || 'Completely blocked — AI is never allowed to call this tool.'
+      cfg.deny_reason || 'Explicitly denied — tool execution is strictly prohibited.'
     );
     return bullets;
   }
   if (cfg.rate_limit_per_minute) {
-    bullets.push(`Max ${cfg.rate_limit_per_minute} calls per minute`);
+    bullets.push(`Rate limit: ${cfg.rate_limit_per_minute} calls/min`);
   }
   if (cfg.numeric_bounds?.amount) {
-    const b = cfg.numeric_bounds.amount;
-    bullets.push(`Refund amount capped at $${b.max} maximum`);
+    bullets.push(`Max amount: $${cfg.numeric_bounds.amount.max}`);
   }
   if (cfg.sql_policy) {
-    bullets.push('Read-only SELECT queries only (blocks DROP, DELETE, UPDATE, UNION)');
+    bullets.push('SELECT-only SQL (blocks DDL/DML & chained statements)');
     if (cfg.sql_policy.blocked_tables?.length) {
       bullets.push(
-        `Blocks restricted tables: ${cfg.sql_policy.blocked_tables.slice(0, 3).join(', ')}`
+        `Denied tables: ${cfg.sql_policy.blocked_tables.slice(0, 3).join(', ')}`
       );
     }
     if (cfg.sql_policy.blocked_columns?.length) {
       bullets.push(
-        `Blocks private columns: ${cfg.sql_policy.blocked_columns.slice(0, 3).join(', ')}`
+        `Denied columns: ${cfg.sql_policy.blocked_columns.slice(0, 3).join(', ')}`
       );
     }
   }
   if (cfg.allowed_recipient_domains?.length) {
     bullets.push(
-      `Only allows emails to: ${cfg.allowed_recipient_domains.join(', ')}`
+      `Domain allowlist: ${cfg.allowed_recipient_domains.join(', ')}`
     );
   }
   if (cfg.block_pii_in_body) {
-    bullets.push('Blocks outbound emails containing SSNs, cards, or API keys');
+    bullets.push('Egress PII inspection enforced on email body');
   }
   if (cfg.arg_patterns?.order_id) {
-    bullets.push('Requires valid order ID format (e.g. ORD-1001)');
+    bullets.push(`Regex constraint: order_id ~ ${cfg.arg_patterns.order_id}`);
   }
   return bullets;
 }
 
-function PolicyEditor() {
+function PolicyEngineView() {
   const [policyData, setPolicyData] = useState(null);
   const [yamlDraft, setYamlDraft] = useState('');
-  const [editMode, setEditMode] = useState(false);
+  const [viewMode, setViewMode] = useState('rules');
   const [saving, setSaving] = useState(false);
   const [simulating, setSimulating] = useState(false);
   const [simReport, setSimReport] = useState(null);
@@ -79,7 +82,7 @@ function PolicyEditor() {
       setYamlDraft(res.yaml_content || '');
       setError('');
     } catch (err) {
-      setError(`Could not load rules: ${err.message}`);
+      setError(`Failed to load policies: ${err.message}`);
     }
   };
 
@@ -94,7 +97,7 @@ function PolicyEditor() {
       setSimReport(null);
       await firewallApi.reloadPolicies();
       await loadPolicies();
-      setNotice('Reloaded rules from policies.yaml.');
+      setNotice('Reloaded policies.yaml from disk.');
     } catch (err) {
       setError(`Reload failed: ${err.message}`);
     } finally {
@@ -111,7 +114,7 @@ function PolicyEditor() {
       setSimReport(res);
     } catch (err) {
       setSimReport(null);
-      setError(`Dry-run simulation failed: ${err.message}`);
+      setError(`Simulation failed: ${err.message}`);
     } finally {
       setSimulating(false);
     }
@@ -126,10 +129,10 @@ function PolicyEditor() {
       setPolicyData(res);
       setYamlDraft(res.yaml_content || yamlDraft);
       setSimReport(null);
-      setNotice('Rules saved and activated immediately — no restart needed!');
-      setEditMode(false);
+      setNotice('Saved and hot-reloaded policies.yaml.');
+      setViewMode('rules');
     } catch (err) {
-      setError(`Could not save YAML: ${err.message}`);
+      setError(`Validation error: ${err.message}`);
     } finally {
       setSaving(false);
     }
@@ -138,31 +141,50 @@ function PolicyEditor() {
   const tools = policyData?.policies?.tools || {};
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/10 pb-5">
         <div>
-          <h2 className="text-base font-bold text-slate-900">
-            AI Tool Safety Rules (What the AI Is Allowed to Do)
+          <h2 className="text-xl font-semibold tracking-tight text-white">
+            Tool-Call Policy Engine
           </h2>
-          <p className="mt-0.5 text-xs text-slate-500">
-            Any tool not explicitly allowlisted below is automatically{' '}
-            <strong className="text-rose-600">blocked by default</strong>.
+          <p className="mt-0.5 text-sm text-slate-400">
+            Declarative YAML guardrails evaluated before agent tool execution · Default posture:{' '}
+            <code className="rounded-md border border-white/10 bg-white/5 px-1.5 py-0.5 font-mono text-xs text-amber-300">
+              {policyData?.policies?.default_action || 'block'}
+            </code>
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setEditMode((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-semibold text-indigo-700 transition hover:bg-indigo-100"
-          >
-            <FileCode className="h-3.5 w-3.5" />
-            {editMode ? 'Simple Card View' : 'Edit Raw YAML'}
-          </button>
+
+        <div className="flex items-center gap-2">
+          <div className="flex rounded-xl border border-white/10 bg-white/5 p-1 text-xs font-medium backdrop-blur-md">
+            <button
+              type="button"
+              onClick={() => setViewMode('rules')}
+              className={`rounded-lg px-3 py-1.5 transition ${
+                viewMode === 'rules'
+                  ? 'border border-violet-400/40 bg-violet-500/20 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              Rule Matrix
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('editor')}
+              className={`rounded-lg px-3 py-1.5 transition ${
+                viewMode === 'editor'
+                  ? 'border border-violet-400/40 bg-violet-500/20 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              YAML &amp; Simulator
+            </button>
+          </div>
           <button
             type="button"
             onClick={handleReload}
             disabled={reloading}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 transition hover:bg-slate-50"
+            className="inline-flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-medium text-slate-200 transition hover:bg-white/10"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${reloading ? 'animate-spin' : ''}`} />
             Reload
@@ -171,130 +193,150 @@ function PolicyEditor() {
       </div>
 
       {error && (
-        <div className="rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-medium text-rose-700">
+        <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs font-medium text-rose-200 backdrop-blur-md">
           {error}
         </div>
       )}
       {notice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-700">
+        <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-4 py-3 text-xs font-medium text-emerald-200 backdrop-blur-md">
           {notice}
         </div>
       )}
 
-      {editMode ? (
-        <div className="space-y-4">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor="yaml-editor" className="text-xs font-semibold text-slate-700">
-                Advanced YAML Editor — Try changing <code className="rounded bg-slate-100 px-1 py-0.5 text-indigo-700">max: 500.0</code> to <code className="rounded bg-slate-100 px-1 py-0.5 text-indigo-700">max: 100.0</code> and click Simulate!
-              </label>
-              <div className="flex flex-wrap items-center gap-2">
+      {viewMode === 'editor' ? (
+        <div className="grid grid-cols-1 gap-5 xl:grid-cols-12">
+          <div className="glass-panel rounded-2xl xl:col-span-7">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3">
+              <span className="font-mono text-xs font-medium text-slate-300">
+                backend/policy/policies.yaml
+              </span>
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
                   onClick={handleSimulate}
                   disabled={simulating}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-amber-400/35 bg-amber-500/15 px-3 py-1.5 text-xs font-semibold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
                 >
                   <FlaskConical className="h-3.5 w-3.5" />
-                  {simulating ? 'Simulating...' : 'Simulate Against Past Logs'}
+                  {simulating ? 'Simulating...' : 'Dry-Run Replay'}
                 </button>
                 <button
                   type="button"
                   onClick={handleSave}
                   disabled={saving}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white shadow-sm transition hover:bg-emerald-500 disabled:opacity-50"
+                  className="btn-apple-glow inline-flex items-center gap-1.5 rounded-xl px-3.5 py-1.5 text-xs font-semibold text-white transition disabled:opacity-50"
                 >
                   <Save className="h-3.5 w-3.5" />
-                  {saving ? 'Saving...' : 'Save & Activate'}
+                  {saving ? 'Deploying...' : 'Save & Deploy'}
                 </button>
               </div>
             </div>
             <textarea
-              id="yaml-editor"
-              rows={22}
+              aria-label="YAML policy editor"
+              rows={24}
               value={yamlDraft}
               onChange={(e) => setYamlDraft(e.target.value)}
               spellCheck={false}
-              className="w-full rounded-xl border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-800 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100"
+              className="w-full rounded-b-2xl bg-black/30 p-4 font-mono text-xs leading-relaxed text-cyan-100 focus:outline-none"
             />
           </div>
 
-          {simReport && (
-            <div className="rounded-2xl border border-amber-200 bg-white p-5 shadow-sm">
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h3 className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                    <FlaskConical className="h-4 w-4 text-amber-600" />
-                    Policy Dry-Run Simulation ({simReport.total_evaluated} tool calls replayed)
-                  </h3>
-                  <p className="text-xs text-slate-500">
-                    Preview of how your draft YAML changes verdicts before saving to production.
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-2 font-mono text-xs">
-                  <span className="rounded-full bg-rose-50 px-3 py-1 font-bold text-rose-700 ring-1 ring-rose-200">
-                    +{simReport.newly_blocked} Newly Blocked
-                  </span>
-                  <span className="rounded-full bg-emerald-50 px-3 py-1 font-bold text-emerald-700 ring-1 ring-emerald-200">
-                    +{simReport.newly_allowed} Newly Allowed
-                  </span>
-                  <span className="rounded-full bg-slate-100 px-3 py-1 text-slate-600">
-                    {simReport.unchanged} Unchanged
-                  </span>
-                </div>
-              </div>
-
-              <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
-                {(simReport.diffs || []).map((item, idx) => (
-                  <div
-                    key={idx}
-                    className={`rounded-xl border p-3 text-xs ${
-                      item.changed
-                        ? 'border-amber-300 bg-amber-50/70'
-                        : 'border-slate-200 bg-slate-50'
-                    }`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 font-mono">
-                        <span className="font-bold text-indigo-700">{item.tool_name}()</span>
-                        <span className="text-[11px] text-slate-500">{item.source}</span>
-                      </div>
-                      <div className="flex items-center gap-2 font-mono text-[11px] font-bold">
-                        <span
-                          className={
-                            item.current_allowed ? 'text-emerald-600' : 'text-rose-600'
-                          }
-                        >
-                          {item.current_allowed ? 'ALLOW' : 'BLOCK'}
-                        </span>
-                        <span className="text-slate-400">&rarr;</span>
-                        <span
-                          className={
-                            item.draft_allowed ? 'text-emerald-700' : 'text-rose-700'
-                          }
-                        >
-                          {item.draft_allowed ? 'ALLOW' : 'BLOCK'}
-                        </span>
-                        {item.changed && (
-                          <span className="rounded bg-amber-200/80 px-1.5 py-0.5 text-[10px] text-amber-900">
-                            CHANGED
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                    <div className="mt-1 truncate font-mono text-[11px] text-slate-600">
-                      Args: {JSON.stringify(item.arguments)}
-                    </div>
-                    {item.draft_violations?.length > 0 && (
-                      <div className="mt-1 text-[11px] font-medium text-rose-700">
-                        Draft reason: {item.draft_violations.join('; ')}
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+          <div className="glass-panel flex flex-col rounded-2xl xl:col-span-5">
+            <div className="border-b border-white/10 px-4 py-3">
+              <h3 className="text-xs font-semibold text-white">
+                Dry-Run Impact Analysis
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Edit a rule (e.g. change <code className="font-mono text-cyan-300">max: 500.0</code> to{' '}
+                <code className="font-mono text-cyan-300">max: 100.0</code>) and click Dry-Run Replay.
+              </p>
             </div>
-          )}
+
+            {!simReport ? (
+              <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+                <FlaskConical className="h-7 w-7 text-slate-500" />
+                <p className="mt-2 text-xs font-medium text-slate-300">
+                  No simulation executed yet
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Replays historical tool calls in a sandboxed engine without modifying live rules.
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-1 flex-col p-4">
+                <div className="mb-3 grid grid-cols-3 gap-2 text-center">
+                  <div className="glass-tile rounded-xl p-2.5">
+                    <div className="font-mono text-lg font-semibold text-rose-400 tabular-nums">
+                      +{simReport.newly_blocked}
+                    </div>
+                    <div className="text-[10px] font-medium text-slate-400 uppercase">
+                      Newly Blocked
+                    </div>
+                  </div>
+                  <div className="glass-tile rounded-xl p-2.5">
+                    <div className="font-mono text-lg font-semibold text-emerald-400 tabular-nums">
+                      +{simReport.newly_allowed}
+                    </div>
+                    <div className="text-[10px] font-medium text-slate-400 uppercase">
+                      Newly Allowed
+                    </div>
+                  </div>
+                  <div className="glass-tile rounded-xl p-2.5">
+                    <div className="font-mono text-lg font-semibold text-slate-300 tabular-nums">
+                      {simReport.unchanged}
+                    </div>
+                    <div className="text-[10px] font-medium text-slate-400 uppercase">
+                      Unchanged
+                    </div>
+                  </div>
+                </div>
+
+                <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
+                  {(simReport.diffs || []).map((item, idx) => (
+                    <div
+                      key={idx}
+                      className={`rounded-xl border p-2.5 text-xs ${
+                        item.changed
+                          ? 'border-amber-400/40 bg-amber-500/10'
+                          : 'border-white/10 bg-white/[0.03]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 font-mono">
+                        <span className="font-semibold text-white">
+                          {item.tool_name}()
+                        </span>
+                        <span className="text-[11px] font-semibold">
+                          <span
+                            className={
+                              item.current_allowed ? 'text-emerald-400' : 'text-rose-400'
+                            }
+                          >
+                            {item.current_allowed ? 'ALLOW' : 'BLOCK'}
+                          </span>
+                          <span className="mx-1 text-slate-500">&rarr;</span>
+                          <span
+                            className={
+                              item.draft_allowed ? 'text-emerald-300' : 'text-rose-300'
+                            }
+                          >
+                            {item.draft_allowed ? 'ALLOW' : 'BLOCK'}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="mt-1 truncate font-mono text-[11px] text-slate-400">
+                        {JSON.stringify(item.arguments)}
+                      </div>
+                      {item.draft_violations?.length > 0 && (
+                        <div className="mt-1 text-[11px] text-rose-300">
+                          {item.draft_violations.join('; ')}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -303,36 +345,37 @@ function PolicyEditor() {
             return (
               <div
                 key={toolName}
-                className={`rounded-2xl border p-5 shadow-sm transition hover:shadow-md ${
-                  cfg.allowed
-                    ? 'border-slate-200 bg-white'
-                    : 'border-rose-200 bg-rose-50/40'
-                }`}
+                className="glass-panel rounded-2xl p-5 transition hover:border-white/20"
               >
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <span className="font-mono text-sm font-bold text-slate-900">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono text-sm font-semibold text-white">
                     {toolName}()
                   </span>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
                       cfg.allowed
-                        ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200'
-                        : 'bg-rose-100 text-rose-700 ring-1 ring-rose-200'
+                        ? 'border-emerald-400/35 bg-emerald-500/15 text-emerald-300'
+                        : 'border-rose-400/35 bg-rose-500/15 text-rose-300'
                     }`}
                   >
-                    {cfg.allowed ? 'Allowed (With Guardrails)' : 'Strictly Blocked'}
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        cfg.allowed ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]' : 'bg-rose-400 shadow-[0_0_8px_#fb7185]'
+                      }`}
+                    />
+                    {cfg.allowed ? 'Allowlisted' : 'Denied'}
                   </span>
                 </div>
                 {cfg.description && (
-                  <p className="mb-3 text-xs text-slate-500">{cfg.description}</p>
+                  <p className="mt-1.5 text-xs text-slate-400">{cfg.description}</p>
                 )}
-                <ul className="space-y-1.5 text-xs text-slate-700">
+                <ul className="mt-3.5 space-y-1.5 border-t border-white/10 pt-3 text-xs text-slate-200">
                   {bullets.map((b, i) => (
                     <li key={i} className="flex items-start gap-2">
                       {cfg.allowed ? (
-                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                        <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-emerald-400" />
                       ) : (
-                        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600" />
+                        <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
                       )}
                       <span>{b}</span>
                     </li>
@@ -347,8 +390,107 @@ function PolicyEditor() {
   );
 }
 
+function QuickStartModal({ open, onClose }) {
+  const [copied, setCopied] = useState(false);
+  if (!open) return null;
+
+  const snippet = `curl -X POST ${firewallApi.baseUrl}/v1/chat/completions \\
+  -H "Content-Type: application/json" \\
+  -H "X-Session-Id: app-user-42" \\
+  -d '{
+    "messages": [
+      {"role": "user", "content": "Check status of order ORD-1001"}
+    ]
+  }'`;
+
+  const copySnippet = () => {
+    navigator.clipboard?.writeText(snippet);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-md"
+      onClick={onClose}
+    >
+      <div
+        className="glass-console-glow w-full max-w-xl rounded-2xl p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-start justify-between">
+          <div>
+            <h3 className="text-base font-semibold text-white">
+              Proxy Gateway Endpoints
+            </h3>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Drop-in reverse proxy for OpenAI SDKs, Gemini REST clients, and custom AI agents.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg p-1 text-slate-400 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="mt-4 space-y-2 text-xs">
+          {[
+            ['POST', '/v1/chat/completions', 'OpenAI-compatible proxy with full inspection'],
+            ['POST', '/v1/gemini/generate', 'Gemini-native proxy endpoint'],
+            ['POST', '/api/firewall/scan-tool-call', 'Standalone tool-call policy gate'],
+            ['WS', '/ws/alerts', 'Real-time threat & ban WebSocket stream'],
+          ].map(([method, path, desc]) => (
+            <div
+              key={path}
+              className="glass-tile flex items-center justify-between gap-3 rounded-xl px-3 py-2"
+            >
+              <div className="flex items-center gap-2 font-mono">
+                <span className="rounded-md bg-violet-500/25 px-1.5 py-0.5 text-[10px] font-semibold text-violet-200 ring-1 ring-violet-400/35">
+                  {method}
+                </span>
+                <span className="text-slate-100">{path}</span>
+              </div>
+              <span className="hidden text-slate-400 sm:inline">{desc}</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="mt-4">
+          <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-slate-300">
+            <span>Example Request</span>
+            <button
+              type="button"
+              onClick={copySnippet}
+              className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/5 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/10"
+            >
+              {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          </div>
+          <pre className="overflow-x-auto rounded-xl border border-white/10 bg-black/55 p-3.5 font-mono text-[11px] text-cyan-100">
+            {snippet}
+          </pre>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const NAV_META = {
+  demo: { title: 'Interactive Playground', subtitle: 'Test live prompts, tool calls, and OFF vs ON protection' },
+  dashboard: { title: 'Security Overview', subtitle: 'Real-time traffic telemetry, threat analytics, and audit logs' },
+  sessions: { title: 'Access & Bans', subtitle: 'Sliding-window rate limits, risk escalation, and session bans' },
+  policies: { title: 'Policy Engine', subtitle: 'Declarative YAML tool rules and dry-run simulation' },
+  alerts: { title: 'Alert Routing', subtitle: 'WebSocket live stream, Slack/Discord webhooks, and delivery audit' },
+};
+
 export default function App() {
   const [activeTab, setActiveTab] = useState('demo');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [showApiModal, setShowApiModal] = useState(false);
   const [fwHealthy, setFwHealthy] = useState(null);
   const [agentHealthy, setAgentHealthy] = useState(null);
   const [wsConnected, setWsConnected] = useState(false);
@@ -400,7 +542,6 @@ export default function App() {
         wsRef.current = ws;
 
         ws.onopen = () => setWsConnected(true);
-
         ws.onmessage = (event) => {
           try {
             const msg = JSON.parse(event.data);
@@ -433,7 +574,6 @@ export default function App() {
           setWsConnected(false);
           if (!closed) reconnectTimer = setTimeout(connect, 3000);
         };
-
         ws.onerror = () => ws.close();
       } catch {
         setWsConnected(false);
@@ -449,141 +589,258 @@ export default function App() {
     };
   }, [refreshBanBadge]);
 
-  const allOnline = fwHealthy === true && agentHealthy === true;
+  const navSections = [
+    {
+      label: 'Workspace',
+      items: [
+        { id: 'demo', label: 'Playground', icon: Terminal, livePill: true },
+        { id: 'dashboard', label: 'Overview', icon: Activity },
+      ],
+    },
+    {
+      label: 'Security Controls',
+      items: [
+        { id: 'sessions', label: 'Access & Bans', icon: Ban, badge: activeBansCount },
+        { id: 'policies', label: 'Policy Engine', icon: FileCode2 },
+        { id: 'alerts', label: 'Alert Routing', icon: Bell },
+      ],
+    },
+  ];
+
+  const selectTab = (id) => {
+    setActiveTab(id);
+    setMobileNavOpen(false);
+  };
+
+  const currentMeta = NAV_META[activeTab] || NAV_META.demo;
 
   return (
-    <div className="min-h-screen text-slate-900">
-      {/* Crisp Modern SaaS Navigation Header */}
-      <header className="sticky top-0 z-30 border-b border-slate-200/90 bg-white/85 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-sky-500 text-white shadow-md shadow-indigo-500/20">
-              <Shield className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-base font-bold tracking-tight text-slate-900">
-                SentinelGate
-              </h1>
-              <p className="text-[11px] font-medium text-slate-500">
-                AI Security Firewall &amp; Playground
-              </p>
-            </div>
-          </div>
+    <div className="flex min-h-screen text-slate-100">
+      {/* Mobile Sidebar Backdrop */}
+      {mobileNavOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/60 backdrop-blur-sm lg:hidden"
+          onClick={() => setMobileNavOpen(false)}
+        />
+      )}
 
-          {/* Segmented Navigation Pill */}
-          <nav
-            aria-label="Main navigation"
-            className="flex flex-wrap items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 text-xs font-semibold"
-          >
-            <button
-              type="button"
-              onClick={() => setActiveTab('demo')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 transition ${
-                activeTab === 'demo'
-                  ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <PlayCircle className="h-3.5 w-3.5" />
-              Live Demo
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('dashboard')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 transition ${
-                activeTab === 'dashboard'
-                  ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Activity className="h-3.5 w-3.5" />
-              Security Overview
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('sessions')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 transition ${
-                activeTab === 'sessions'
-                  ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              <Ban className="h-3.5 w-3.5" />
-              Sessions &amp; Bans
-              {activeBansCount > 0 && (
-                <span className="rounded-full bg-rose-600 px-1.5 py-0.2 font-mono text-[10px] font-bold text-white">
-                  {activeBansCount}
+      {/* Apple Liquid Glass Left Sidebar */}
+      <aside
+        className={`glass-sidebar fixed inset-y-0 left-0 z-50 flex w-64 flex-col transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${
+          mobileNavOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        {/* Brand Header */}
+        <div className="flex h-14 items-center justify-between border-b border-white/10 px-4">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400 via-indigo-500 to-violet-600 text-white shadow-[0_0_20px_-3px_rgba(99,102,241,0.7)] ring-1 ring-white/25">
+              <Shield className="h-4 w-4" />
+            </div>
+            <div className="leading-none">
+              <div className="flex items-center gap-2">
+                <span className="text-sm font-semibold tracking-tight text-white">
+                  SentinelGate
                 </span>
-              )}
-            </button>
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-400/30 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300">
+                  <span className="h-1 w-1 rounded-full bg-emerald-400 shadow-[0_0_6px_#34d399]" />
+                  PROD
+                </span>
+              </div>
+              <div className="mt-1 font-mono text-[10px] text-slate-400">
+                v1.1 · AI FIREWALL
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen(false)}
+            className="rounded-lg p-1 text-slate-400 hover:bg-white/10 lg:hidden"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Navigation Sections */}
+        <nav aria-label="Sidebar navigation" className="flex-1 space-y-6 overflow-y-auto px-3 py-5">
+          {navSections.map((sec) => (
+            <div key={sec.label}>
+              <div className="mb-2 px-2.5 text-[10px] font-semibold tracking-widest text-slate-500 uppercase">
+                {sec.label}
+              </div>
+              <ul className="space-y-1">
+                {sec.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <li key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => selectTab(item.id)}
+                        className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-xs font-medium transition-all ${
+                          active
+                            ? 'border border-violet-400/45 bg-gradient-to-r from-violet-500/20 via-indigo-500/15 to-cyan-500/10 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_0_24px_-8px_rgba(139,92,246,0.55)]'
+                            : 'border border-transparent text-slate-400 hover:bg-white/[0.05] hover:text-slate-100'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5">
+                          <Icon className={`h-4 w-4 ${active ? 'text-cyan-300' : 'text-slate-500'}`} />
+                          {item.label}
+                        </span>
+                        {item.livePill && active && (
+                          <span className="rounded-full border border-violet-400/40 bg-violet-500/20 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-violet-200">
+                            LIVE
+                          </span>
+                        )}
+                        {item.badge > 0 && (
+                          <span className="rounded-full border border-rose-400/40 bg-rose-500/20 px-2 py-0.5 font-mono text-[10px] font-semibold text-rose-200 tabular-nums">
+                            {item.badge} active
+                          </span>
+                        )}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </nav>
+
+        {/* Bottom Runtime Status Glass Card */}
+        <div className="border-t border-white/10 p-3.5">
+          <div className="glass-tile rounded-xl p-3">
+            <div className="mb-2.5 text-[10px] font-semibold tracking-widest text-slate-400 uppercase">
+              Runtime Status
+            </div>
+            <div className="space-y-2 font-mono text-[11px]">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Proxy :8000</span>
+                <span className="inline-flex items-center gap-1.5 text-slate-200">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      fwHealthy
+                        ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                        : 'bg-rose-500 shadow-[0_0_8px_#f43f5e]'
+                    }`}
+                  />
+                  {fwHealthy ? 'Ready' : 'Offline'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Agent :8001</span>
+                <span className="inline-flex items-center gap-1.5 text-slate-200">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      agentHealthy
+                        ? 'bg-emerald-400 shadow-[0_0_8px_#34d399]'
+                        : 'bg-amber-400 shadow-[0_0_8px_#fbbf24]'
+                    }`}
+                  />
+                  {agentHealthy ? 'Ready' : 'Offline'}
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">WS Stream</span>
+                <span className="inline-flex items-center gap-1.5 text-slate-200">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${
+                      wsConnected
+                        ? 'bg-cyan-400 shadow-[0_0_8px_#22d3ee]'
+                        : 'bg-slate-500'
+                    }`}
+                  />
+                  {wsConnected ? 'Live' : 'Idle'}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowApiModal(true)}
+            className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-xl border border-violet-400/35 bg-violet-500/15 px-3 py-2 text-xs font-medium text-violet-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.14)] transition hover:bg-violet-500/25"
+          >
+            <Terminal className="h-3.5 w-3.5 text-cyan-300" />
+            API Endpoints
+          </button>
+        </div>
+      </aside>
+
+      {/* Main Content Area */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        {/* Frosted Top Breadcrumb Bar */}
+        <header className="glass-topbar sticky top-0 z-20 flex h-14 items-center justify-between px-4 sm:px-6">
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setActiveTab('policies')}
-              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 transition ${
-                activeTab === 'policies'
-                  ? 'bg-white text-indigo-700 shadow-sm ring-1 ring-slate-200/80'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              aria-label="Open menu"
+              onClick={() => setMobileNavOpen(true)}
+              className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-300 hover:bg-white/10 lg:hidden"
             >
-              <FileCode className="h-3.5 w-3.5" />
-              Safety Rules
+              <Menu className="h-4 w-4" />
             </button>
-          </nav>
-
-          {/* Clean System Status Pill */}
-          <div
-            title={`Firewall (:8000): ${fwHealthy ? 'Online' : 'Offline'} | Demo Agent (:8001): ${agentHealthy ? 'Online' : 'Offline'} | Live Alerts: ${wsConnected ? 'Connected' : 'Reconnecting'}`}
-            className={`inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-semibold ring-1 ${
-              allOnline
-                ? 'bg-emerald-50 text-emerald-700 ring-emerald-200'
-                : 'bg-amber-50 text-amber-800 ring-amber-200'
-            }`}
-          >
-            <span
-              className={`h-2 w-2 rounded-full ${
-                allOnline ? 'bg-emerald-500' : 'animate-pulse bg-amber-500'
-              }`}
-            />
-            {allOnline
-              ? wsConnected
-                ? 'All Systems Live'
-                : 'Services Online'
-              : !fwHealthy
-              ? 'Firewall Offline (:8000)'
-              : 'Demo Agent Offline (:8001)'}
+            <div className="flex items-center gap-2 text-xs">
+              <span className="hidden text-slate-400 sm:inline">SentinelGate</span>
+              <span className="hidden text-slate-600 sm:inline">/</span>
+              <span className="font-semibold text-white">{currentMeta.title}</span>
+              <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[10px] text-slate-400">
+                v1.1
+              </span>
+            </div>
           </div>
-        </div>
-      </header>
 
-      {/* Main Content */}
-      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
-        {activeTab === 'demo' && (
-          <DemoChat
-            onSessionStatusChange={() => {
-              setWsRefreshToken((n) => n + 1);
-              refreshBanBadge();
-            }}
-            onOpenDashboard={() => setActiveTab('dashboard')}
-          />
-        )}
-        {activeTab === 'dashboard' && (
-          <Dashboard
-            wsRefreshToken={wsRefreshToken}
-            liveAlerts={liveAlerts}
-            onOpenSessions={() => setActiveTab('sessions')}
-            onOpenDemo={() => setActiveTab('demo')}
-          />
-        )}
-        {activeTab === 'sessions' && (
-          <SessionsManager
-            refreshToken={wsRefreshToken}
-            onStatusChange={refreshBanBadge}
-          />
-        )}
-        {activeTab === 'policies' && <PolicyEditor />}
-      </main>
+          <div className="flex items-center gap-3">
+            <span className="hidden text-xs text-slate-400 md:inline">
+              {currentMeta.subtitle}
+            </span>
+          </div>
+        </header>
 
-      {/* Floating Real-Time Threat Alert Toasts (Light Mode Card) */}
+        {/* Active View */}
+        <main className="mx-auto w-full max-w-[1360px] flex-1 p-4 sm:p-6 lg:p-7">
+          {activeTab === 'demo' && (
+            <DemoChat
+              onSessionStatusChange={() => {
+                setWsRefreshToken((n) => n + 1);
+                refreshBanBadge();
+              }}
+              onOpenDashboard={() => setActiveTab('dashboard')}
+            />
+          )}
+          {activeTab === 'dashboard' && (
+            <Dashboard
+              wsRefreshToken={wsRefreshToken}
+              liveAlerts={liveAlerts}
+              onOpenSessions={() => setActiveTab('sessions')}
+              onOpenDemo={() => setActiveTab('demo')}
+              onOpenAlerts={() => setActiveTab('alerts')}
+            />
+          )}
+          {activeTab === 'sessions' && (
+            <SessionsManager
+              refreshToken={wsRefreshToken}
+              onStatusChange={refreshBanBadge}
+            />
+          )}
+          {activeTab === 'policies' && <PolicyEngineView />}
+          {activeTab === 'alerts' && (
+            <div className="space-y-6">
+              <div className="border-b border-white/10 pb-5">
+                <h2 className="text-xl font-semibold tracking-tight text-white">
+                  Real-Time Alert Routing
+                </h2>
+                <p className="mt-0.5 text-sm text-slate-400">
+                  Configure WebSocket broadcasts, Slack &amp; Discord webhooks, severity thresholds, and audit delivery history.
+                </p>
+              </div>
+              <AlertSettingsPanel refreshToken={wsRefreshToken} />
+            </div>
+          )}
+        </main>
+      </div>
+
+      <QuickStartModal open={showApiModal} onClose={() => setShowApiModal(false)} />
+
+      {/* Floating Apple Liquid Glass Alert Toasts */}
       {toasts.length > 0 && (
         <aside
           aria-live="assertive"
@@ -593,15 +850,21 @@ export default function App() {
           {toasts.map((toast) => (
             <div
               key={toast.alert_id}
-              className={`rounded-2xl border bg-white p-4 shadow-xl ${
+              className={`glass-panel rounded-2xl p-4 ${
                 toast.severity === 'critical'
-                  ? 'border-rose-300 ring-2 ring-rose-100'
-                  : 'border-amber-300 ring-2 ring-amber-100'
+                  ? 'border-rose-500/45 shadow-[0_0_28px_-6px_rgba(244,63,94,0.45)]'
+                  : 'border-amber-400/40 shadow-[0_0_24px_-6px_rgba(245,158,11,0.35)]'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
-                <div className="flex items-center gap-2 text-xs font-bold text-slate-900">
-                  <BellRing className="h-4 w-4 shrink-0 text-rose-600" />
+                <div className="flex items-center gap-2 text-xs font-semibold text-white">
+                  <span
+                    className={`h-2 w-2 shrink-0 rounded-full ${
+                      toast.severity === 'critical'
+                        ? 'bg-rose-400 shadow-[0_0_8px_#fb7185]'
+                        : 'bg-amber-400 shadow-[0_0_8px_#fbbf24]'
+                    }`}
+                  />
                   <span>{toast.title}</span>
                 </div>
                 <button
@@ -612,23 +875,23 @@ export default function App() {
                       prev.filter((t) => t.alert_id !== toast.alert_id)
                     )
                   }
-                  className="text-slate-400 hover:text-slate-700"
+                  className="text-slate-400 hover:text-white"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
               </div>
-              <p className="mt-1 line-clamp-2 text-xs text-slate-600">
+              <p className="mt-1 line-clamp-2 text-xs text-slate-300">
                 {toast.message}
               </p>
-              <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500">
-                <span className="font-mono">user: {toast.session_id}</span>
+              <div className="mt-2 flex items-center justify-between font-mono text-[11px] text-slate-400">
+                <span>session: {toast.session_id}</span>
                 {toast.event_type === 'session_banned' && (
                   <button
                     type="button"
                     onClick={() => setActiveTab('sessions')}
-                    className="font-semibold text-indigo-600 hover:underline"
+                    className="font-sans font-medium text-cyan-300 hover:underline"
                   >
-                    Unban User &rarr;
+                    Manage Ban &rarr;
                   </button>
                 )}
               </div>

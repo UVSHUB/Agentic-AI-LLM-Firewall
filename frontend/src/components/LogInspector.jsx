@@ -1,58 +1,25 @@
 import React, { useEffect, useRef } from 'react';
 import {
-  AlertTriangle,
-  Ban,
   CheckCircle2,
-  Clock,
-  Cpu,
-  EyeOff,
-  FileCode2,
-  Gauge,
   ShieldAlert,
-  ShieldCheck,
-  UserCheck,
   Wrench,
   X,
 } from 'lucide-react';
 
 function ActionBadge({ action }) {
   const upper = (action || 'ALLOW').toUpperCase();
-  if (upper === 'BANNED') {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-100 px-3 py-1 text-xs font-bold text-rose-800 ring-1 ring-rose-300">
-        <Ban className="h-3.5 w-3.5" />
-        BANNED (403)
-      </span>
-    );
-  }
-  if (upper === 'RATE_LIMITED') {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-orange-50 px-3 py-1 text-xs font-bold text-orange-800 ring-1 ring-orange-200">
-        <Gauge className="h-3.5 w-3.5" />
-        RATE LIMITED (429)
-      </span>
-    );
-  }
-  if (upper === 'BLOCK') {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-1 text-xs font-semibold text-rose-700 ring-1 ring-rose-200">
-        <ShieldAlert className="h-3.5 w-3.5" />
-        BLOCKED
-      </span>
-    );
-  }
-  if (upper === 'REDACT') {
-    return (
-      <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
-        <EyeOff className="h-3.5 w-3.5" />
-        REDACTED
-      </span>
-    );
-  }
+  const map = {
+    BANNED: { label: 'Banned (403)', dot: 'bg-rose-400', cls: 'border-rose-400/45 bg-rose-500/20 text-rose-200' },
+    RATE_LIMITED: { label: 'Rate Limited (429)', dot: 'bg-orange-400', cls: 'border-orange-400/40 bg-orange-500/15 text-orange-200' },
+    BLOCK: { label: 'Blocked', dot: 'bg-rose-400', cls: 'border-rose-400/35 bg-rose-500/15 text-rose-200' },
+    REDACT: { label: 'Redacted', dot: 'bg-amber-400', cls: 'border-amber-400/35 bg-amber-500/15 text-amber-200' },
+    ALLOW: { label: 'Allowed', dot: 'bg-emerald-400', cls: 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200' },
+  };
+  const cfg = map[upper] || map.ALLOW;
   return (
-    <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-xs font-semibold text-emerald-700 ring-1 ring-emerald-200">
-      <ShieldCheck className="h-3.5 w-3.5" />
-      ALLOWED
+    <span className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium ${cfg.cls}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${cfg.dot}`} />
+      {cfg.label}
     </span>
   );
 }
@@ -63,7 +30,6 @@ export default function LogInspector({ log, onClose }) {
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-
     if (log) {
       if (!dialog.open) dialog.showModal();
     } else if (dialog.open) {
@@ -108,146 +74,124 @@ export default function LogInspector({ log, onClose }) {
       {log && (
         <div className="flex max-h-[88dvh] flex-col">
           {/* Header */}
-          <div className="flex items-start justify-between gap-4 border-b border-slate-200 bg-slate-50 px-6 py-4">
+          <div className="flex items-start justify-between gap-4 border-b border-white/10 bg-white/[0.03] px-6 py-4">
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2.5">
-                <h2
-                  id="inspector-title"
-                  className="text-lg font-bold text-slate-900"
-                >
+                <h2 id="inspector-title" className="text-base font-semibold text-white">
                   Audit Event #{log.id}
                 </h2>
                 <ActionBadge action={log.action} />
-                <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-xs text-slate-600">
+                <span className="rounded-md border border-white/10 bg-white/5 px-2 py-0.5 font-mono text-[11px] text-slate-300">
                   {log.request_id}
                 </span>
               </div>
-              <p className="text-sm text-slate-600">{log.reason}</p>
+              <p className="text-xs text-slate-400">{log.reason}</p>
             </div>
             <button
               type="button"
               onClick={() => dialogRef.current?.close()}
               aria-label="Close audit log inspector"
-              className="rounded-lg border border-slate-200 bg-white p-2 text-slate-500 transition hover:bg-slate-100 hover:text-slate-900"
+              className="rounded-lg border border-white/10 bg-white/5 p-1.5 text-slate-400 transition hover:bg-white/10 hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
           </div>
 
           {/* Body */}
-          <div className="space-y-5 overflow-y-auto bg-white px-6 py-5">
+          <div className="space-y-5 overflow-y-auto px-6 py-5">
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="text-xs text-slate-500">Risk Score</div>
-                <div className="mt-1 flex items-baseline gap-1.5">
-                  <span
-                    className={`font-mono text-xl font-bold ${
-                      log.risk_score >= 0.65
-                        ? 'text-rose-600'
-                        : log.risk_score >= 0.3
-                        ? 'text-amber-600'
-                        : 'text-emerald-600'
-                    }`}
-                  >
-                    {(log.risk_score * 100).toFixed(0)}%
-                  </span>
-                  <span className="text-xs text-slate-400">
+              <div className="glass-tile rounded-xl p-3">
+                <div className="text-[11px] font-medium text-slate-400">Risk Score</div>
+                <div className="mt-1 font-mono text-lg font-semibold text-white tabular-nums">
+                  {(log.risk_score * 100).toFixed(0)}%
+                  <span className="ml-1 text-xs font-normal text-slate-400">
                     ({log.risk_score.toFixed(2)})
                   </span>
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="flex items-center gap-1 text-xs text-slate-500">
-                  <UserCheck className="h-3.5 w-3.5" /> Session / IP
-                </div>
-                <div className="mt-1 truncate font-mono text-xs font-bold text-indigo-700">
+              <div className="glass-tile rounded-xl p-3">
+                <div className="text-[11px] font-medium text-slate-400">Session / IP</div>
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-cyan-300">
                   {log.session_id || 'anonymous'}
                 </div>
-                <div className="font-mono text-[10px] text-slate-400">
+                <div className="font-mono text-[10px] text-slate-500">
                   {log.client_ip || '127.0.0.1'}
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="flex items-center gap-1 text-xs text-slate-500">
-                  <Clock className="h-3.5 w-3.5" /> Latency
-                </div>
-                <div className="mt-1 font-mono text-xl font-bold text-slate-900">
+              <div className="glass-tile rounded-xl p-3">
+                <div className="text-[11px] font-medium text-slate-400">Latency</div>
+                <div className="mt-1 font-mono text-lg font-semibold text-cyan-300 tabular-nums">
                   {log.latency_ms.toFixed(1)} ms
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="flex items-center gap-1 text-xs text-slate-500">
-                  <Cpu className="h-3.5 w-3.5" /> Provider
-                </div>
-                <div className="mt-1 truncate font-mono text-xs font-bold text-slate-800">
+              <div className="glass-tile rounded-xl p-3">
+                <div className="text-[11px] font-medium text-slate-400">Provider</div>
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-white">
                   {log.provider}
                 </div>
-                <div className="truncate font-mono text-[10px] text-slate-500">
+                <div className="truncate font-mono text-[10px] text-slate-400">
                   {log.model}
                 </div>
               </div>
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-3">
-                <div className="text-xs text-slate-500">Category</div>
-                <div className="mt-1 truncate font-mono text-xs font-bold text-slate-800">
+              <div className="glass-tile rounded-xl p-3">
+                <div className="text-[11px] font-medium text-slate-400">Category</div>
+                <div className="mt-1 truncate font-mono text-xs font-semibold text-violet-300">
                   {log.threat_category || 'none'}
                 </div>
               </div>
             </div>
 
-            {/* Raw vs Redacted Prompt Side-by-Side */}
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+              <div className="glass-tile rounded-xl p-4">
                 <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-xs font-bold tracking-wider text-slate-500 uppercase">
-                    Raw Incoming Prompt
+                  <h3 className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                    Raw Incoming Payload
                   </h3>
-                  <span className="text-xs text-slate-400">Source: {log.source}</span>
+                  <span className="font-mono text-[10px] text-slate-500">{log.source}</span>
                 </div>
-                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800">
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/10 bg-black/45 p-3 font-mono text-xs text-slate-200">
                   {log.prompt || '(empty)'}
                 </pre>
               </div>
 
-              <div className="rounded-xl border border-amber-200 bg-amber-50/60 p-4">
+              <div className="glass-tile rounded-xl p-4">
                 <div className="mb-2 flex items-center justify-between">
-                  <h3 className="text-xs font-bold tracking-wider text-amber-800 uppercase">
-                    Sanitized / Redacted Prompt
+                  <h3 className="text-[11px] font-semibold tracking-wider text-cyan-300 uppercase">
+                    Sanitized Payload
                   </h3>
-                  <span className="text-xs font-medium text-amber-700">
-                    {log.pii_count} PII item(s) masked
+                  <span className="font-mono text-[10px] text-amber-300">
+                    {log.pii_count} redacted
                   </span>
                 </div>
-                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-amber-200 bg-white p-3 font-mono text-xs text-amber-950">
+                <pre className="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/10 bg-black/45 p-3 font-mono text-xs text-cyan-100">
                   {log.redacted_prompt || '(empty)'}
                 </pre>
               </div>
             </div>
 
-            {/* PII Entities */}
             {pii.entities && pii.entities.length > 0 && (
-              <div className="rounded-xl border border-amber-200 bg-amber-50/50 p-4">
+              <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-4">
                 <div className="mb-3 flex items-center justify-between">
-                  <h3 className="flex items-center gap-2 text-sm font-bold text-amber-900">
-                    <EyeOff className="h-4 w-4 text-amber-600" />
-                    PII &amp; Secrets Redacted ({pii.entities.length})
+                  <h3 className="text-xs font-semibold text-amber-200">
+                    Redacted Entities ({pii.entities.length})
                   </h3>
-                  <span className="rounded bg-amber-100 px-2 py-0.5 font-mono text-xs font-semibold text-amber-800">
-                    engine: {pii.engine_used || 'regex'}
+                  <span className="font-mono text-[11px] text-amber-300/80">
+                    engine={pii.engine_used || 'regex'}
                   </span>
                 </div>
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {pii.entities.map((ent, idx) => (
                     <div
                       key={`${ent.placeholder}-${idx}`}
-                      className="flex items-center justify-between rounded-lg border border-amber-200 bg-white px-3 py-2 text-xs"
+                      className="flex items-center justify-between rounded-lg border border-white/10 bg-black/40 px-3 py-2 text-xs"
                     >
                       <div>
-                        <span className="font-bold text-amber-800">{ent.type}</span>
-                        <span className="ml-2 font-mono text-slate-500">
+                        <span className="font-semibold text-amber-300">{ent.type}</span>
+                        <span className="ml-2 font-mono text-slate-400">
                           {ent.masked_preview}
                         </span>
                       </div>
-                      <span className="font-mono font-semibold text-indigo-700">
+                      <span className="font-mono text-[11px] text-cyan-300">
                         {ent.placeholder}
                       </span>
                     </div>
@@ -256,23 +200,16 @@ export default function LogInspector({ log, onClose }) {
               </div>
             )}
 
-            {/* Prompt Injection Findings */}
             {injection && (injection.matched_rules?.length > 0 || injection.is_injection) && (
-              <div className="rounded-xl border border-rose-200 bg-rose-50/50 p-4">
+              <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 p-4">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="flex items-center gap-2 text-sm font-bold text-rose-900">
-                    <AlertTriangle className="h-4 w-4 text-rose-600" />
-                    Prompt Injection Scanner Findings
+                  <h3 className="text-xs font-semibold text-rose-200">
+                    Prompt Injection Scanner Detections
                   </h3>
-                  <div className="flex gap-2 font-mono text-xs">
-                    <span className="rounded border border-rose-200 bg-white px-2 py-0.5 text-slate-700">
-                      Heuristic: {((injection.heuristic_score || 0) * 100).toFixed(0)}%
-                    </span>
-                    <span className="rounded border border-rose-200 bg-white px-2 py-0.5 text-slate-700">
-                      ML Layer-2:{' '}
-                      {injection.ml_used
-                        ? `${(injection.ml_score * 100).toFixed(0)}%`
-                        : 'lightweight'}
+                  <div className="flex gap-2 font-mono text-[11px] text-slate-300">
+                    <span>heuristic={((injection.heuristic_score || 0) * 100).toFixed(0)}%</span>
+                    <span>
+                      ml={injection.ml_used ? `${(injection.ml_score * 100).toFixed(0)}%` : 'off'}
                     </span>
                   </div>
                 </div>
@@ -280,19 +217,20 @@ export default function LogInspector({ log, onClose }) {
                   {(injection.matched_rules || []).map((rule, i) => (
                     <li
                       key={`${rule.rule_id}-${i}`}
-                      className="rounded-lg border border-rose-200 bg-white p-3 text-xs"
+                      className="rounded-lg border border-white/10 bg-black/40 p-3 text-xs"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-bold text-rose-800">
-                          [{rule.rule_id}] {rule.description}
+                        <span className="font-semibold text-white">
+                          <code className="mr-1.5 font-mono text-rose-400">{rule.rule_id}</code>
+                          {rule.description}
                         </span>
-                        <span className="font-mono font-semibold text-rose-600">
-                          severity {(rule.severity * 100).toFixed(0)}%
+                        <span className="font-mono text-[11px] text-rose-300 tabular-nums">
+                          {(rule.severity * 100).toFixed(0)}%
                         </span>
                       </div>
                       {rule.matched_snippet && (
-                        <div className="mt-1.5 font-mono text-slate-500">
-                          Matched: <code className="text-rose-700">&quot;{rule.matched_snippet}&quot;</code>
+                        <div className="mt-1 font-mono text-[11px] text-slate-400">
+                          snippet: <code className="text-rose-300">&quot;{rule.matched_snippet}&quot;</code>
                         </div>
                       )}
                     </li>
@@ -301,50 +239,43 @@ export default function LogInspector({ log, onClose }) {
               </div>
             )}
 
-            {/* Tool-Call Policy Decisions */}
             {toolPolicy.decisions && toolPolicy.decisions.length > 0 && (
-              <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
-                <h3 className="mb-3 flex items-center gap-2 text-sm font-bold text-slate-900">
-                  <Wrench className="h-4 w-4 text-indigo-600" />
+              <div className="glass-tile rounded-xl p-4">
+                <h3 className="mb-3 flex items-center gap-1.5 text-xs font-semibold text-white">
+                  <Wrench className="h-3.5 w-3.5 text-cyan-300" />
                   Tool-Call Policy Evaluation ({toolPolicy.decisions.length})
                 </h3>
-                <div className="space-y-2.5">
+                <div className="space-y-2">
                   {toolPolicy.decisions.map((dec, idx) => (
                     <div
                       key={`${dec.tool_name}-${idx}`}
-                      className={`rounded-lg border p-3 text-xs ${
-                        dec.allowed
-                          ? 'border-emerald-200 bg-emerald-50/50'
-                          : 'border-rose-200 bg-rose-50/70'
-                      }`}
+                      className="rounded-lg border border-white/10 bg-black/40 p-3 text-xs"
                     >
                       <div className="flex items-center justify-between">
-                        <span className="font-mono text-sm font-bold text-slate-900">
+                        <span className="font-mono font-semibold text-white">
                           {dec.tool_name}()
                         </span>
                         <span
-                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 font-semibold ${
-                            dec.allowed
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : 'bg-rose-100 text-rose-800'
+                          className={`inline-flex items-center gap-1 font-mono text-[11px] font-semibold ${
+                            dec.allowed ? 'text-emerald-400' : 'text-rose-400'
                           }`}
                         >
                           {dec.allowed ? (
                             <>
-                              <CheckCircle2 className="h-3.5 w-3.5" /> ALLOWED
+                              <CheckCircle2 className="h-3.5 w-3.5" /> ALLOW
                             </>
                           ) : (
                             <>
-                              <ShieldAlert className="h-3.5 w-3.5" /> BLOCKED
+                              <ShieldAlert className="h-3.5 w-3.5" /> BLOCK
                             </>
                           )}
                         </span>
                       </div>
-                      <pre className="mt-2 overflow-x-auto rounded border border-slate-200 bg-white p-2 font-mono text-[11px] text-slate-700">
+                      <pre className="mt-2 overflow-x-auto rounded bg-black/50 p-2 font-mono text-[11px] text-slate-300">
                         {JSON.stringify(dec.arguments, null, 2)}
                       </pre>
                       {dec.violations && dec.violations.length > 0 && (
-                        <ul className="mt-2 list-disc space-y-1 pl-4 font-medium text-rose-700">
+                        <ul className="mt-2 list-disc space-y-0.5 pl-4 text-[11px] text-rose-300">
                           {dec.violations.map((v, vi) => (
                             <li key={vi}>{v}</li>
                           ))}
@@ -356,34 +287,33 @@ export default function LogInspector({ log, onClose }) {
               </div>
             )}
 
-            {/* Response Preview */}
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4">
+            <div className="glass-tile rounded-xl p-4">
               <div className="mb-2 flex items-center justify-between">
-                <h3 className="flex items-center gap-2 text-xs font-bold tracking-wider text-slate-500 uppercase">
-                  <FileCode2 className="h-3.5 w-3.5" />
-                  Firewall Response Preview
+                <h3 className="text-[11px] font-semibold tracking-wider text-slate-400 uppercase">
+                  Egress Response Preview
                 </h3>
                 {outputScan.action && outputScan.action !== 'ALLOW' && (
-                  <span className="rounded bg-rose-100 px-2 py-0.5 text-xs font-bold text-rose-700">
-                    Output Scanner: {outputScan.action}
+                  <span className="font-mono text-[11px] font-semibold text-rose-300">
+                    output_scan={outputScan.action}
                   </span>
                 )}
               </div>
-              <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-700">
+              <pre className="max-h-44 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-white/10 bg-black/45 p-3 font-mono text-xs text-slate-200">
                 {log.response_preview || '(no text body)'}
               </pre>
             </div>
           </div>
 
-          {/* Footer */}
-          <div className="flex items-center justify-between border-t border-slate-200 bg-slate-50 px-6 py-3 text-xs text-slate-500">
-            <span>Timestamp: {new Date(log.timestamp).toLocaleString()}</span>
+          <div className="flex items-center justify-between border-t border-white/10 bg-white/[0.03] px-6 py-3 text-xs text-slate-400">
+            <span className="font-mono text-[11px] tabular-nums">
+              {new Date(log.timestamp).toLocaleString()}
+            </span>
             <button
               type="button"
               onClick={() => dialogRef.current?.close()}
-              className="rounded-xl border border-slate-200 bg-white px-4 py-1.5 font-semibold text-slate-700 transition hover:bg-slate-100"
+              className="rounded-xl border border-white/10 bg-white/5 px-3.5 py-1.5 font-medium text-slate-200 hover:bg-white/10"
             >
-              Close Inspector
+              Close
             </button>
           </div>
         </div>
